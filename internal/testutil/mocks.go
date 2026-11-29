@@ -2,9 +2,13 @@ package testutil
 
 import (
 	"context"
+	"sync"
+
+	"google.golang.org/protobuf/proto"
 
 	"veloria/internal/index"
 	"veloria/internal/repo"
+	"veloria/internal/storage"
 )
 
 // FakeDataSource is a hand-written fake implementing repo.DataSource.
@@ -93,3 +97,52 @@ func (f *FakeDataSource) RecordIndexFailure(_ string) {}
 
 // Compile-time interface check.
 var _ repo.DataSource = (*FakeDataSource)(nil)
+
+// FakeResultStorage is an in-memory storage.ResultStorage that records the
+// search IDs it is asked to upload and delete.
+type FakeResultStorage struct {
+	// DeleteErr, when set, is returned by every DeleteResult call.
+	DeleteErr error
+
+	mu      sync.Mutex
+	uploads []string
+	deletes []string
+}
+
+func (s *FakeResultStorage) UploadResult(_ context.Context, searchID string, _ proto.Message) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.uploads = append(s.uploads, searchID)
+	return 1, nil
+}
+
+func (s *FakeResultStorage) DownloadResult(context.Context, string, proto.Message) error {
+	return nil
+}
+
+func (s *FakeResultStorage) DeleteResult(_ context.Context, searchID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deletes = append(s.deletes, searchID)
+	return s.DeleteErr
+}
+
+func (s *FakeResultStorage) EnsureBucket(context.Context) error { return nil }
+
+func (s *FakeResultStorage) GetObjectKey(searchID string) string { return searchID }
+
+// Uploads returns the search IDs uploaded so far, in order.
+func (s *FakeResultStorage) Uploads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.uploads...)
+}
+
+// Deletes returns the search IDs deleted so far, in order.
+func (s *FakeResultStorage) Deletes() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.deletes...)
+}
+
+var _ storage.ResultStorage = (*FakeResultStorage)(nil)

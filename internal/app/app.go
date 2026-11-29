@@ -166,6 +166,9 @@ func (a *App) initDBDependents(ctx context.Context, appCache cache.Cache) {
 
 	t := tasks.New(ctx)
 	t.AddJob(tasks.CleanupStuckSearches(db, l), tasks.SearchCleanupInterval)
+	if c.SearchRetentionDays > 0 {
+		t.AddJob(tasks.DeleteExpiredSearches(db, reg.S3, c.SearchRetentionDays, l), tasks.SearchRetentionInterval)
+	}
 	t.Start()
 	reg.SetTasks(t)
 

@@ -63,6 +63,12 @@ Rate limits and the access log use the address of the TCP connection. When the s
 | `S3_ENSURE_BUCKET` | `false` | Auto-create bucket on startup (auto-enabled in development) |
 | `S3_INIT_TIMEOUT` | `5s` | Timeout for S3 initialization |
 
+## Search Retention
+
+| Variable | Default | Description |
+|---|---|---|
+| `SEARCH_RETENTION_DAYS` | `90` | Days to keep searches made without signing in (web, API and MCP). An hourly job deletes older ones together with their stored results and any reports on them. Searches by signed-in users are kept. `0` keeps every search. |
+
 ## OAuth / Authentication
 
 | Variable | Default | Description |

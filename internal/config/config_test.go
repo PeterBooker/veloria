@@ -54,6 +54,7 @@ func TestConfigDefaults(t *testing.T) {
 	assert.Equal(t, "", cfg.AspireCloudAPIKey)
 	assert.Equal(t, "", cfg.CloudflareAPIToken)
 	assert.Equal(t, 24, cfg.SearchConcurrency)
+	assert.Equal(t, 90, cfg.SearchRetentionDays)
 	assert.Empty(t, cfg.TrustedProxies)
 }
 
@@ -166,6 +167,22 @@ func TestConfigValidation_InvalidSearchConcurrency(t *testing.T) {
 	_, err := New()
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "SearchConcurrency")
+}
+
+func TestConfigSearchRetentionDays(t *testing.T) {
+	os.Clearenv()
+	setEnv(t, "SEARCH_RETENTION_DAYS", "0")
+	cfg, err := New()
+	require.NoError(t, err)
+	assert.Equal(t, 0, cfg.SearchRetentionDays)
+}
+
+func TestConfigValidation_NegativeSearchRetention(t *testing.T) {
+	os.Clearenv()
+	setEnv(t, "SEARCH_RETENTION_DAYS", "-1")
+	_, err := New()
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "SearchRetentionDays")
 }
 
 func TestConfigValidation_CloudflareTokenRequiredInProduction(t *testing.T) {

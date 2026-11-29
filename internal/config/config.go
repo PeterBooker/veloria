@@ -70,6 +70,10 @@ type Config struct {
 	// searches in the process
 	SearchConcurrency int `env:"SEARCH_CONCURRENCY" envDefault:"24" validate:"min=1"`
 
+	// Search retention: days to keep searches with no owner before deleting
+	// them and their stored results (0 keeps them forever)
+	SearchRetentionDays int `env:"SEARCH_RETENTION_DAYS" envDefault:"90" validate:"min=0"`
+
 	// AspireCloud API
 	AspireCloudAPIKey string `env:"ASPIRE_CLOUD_API_KEY" envDefault:""`
 
