@@ -203,3 +203,72 @@ func TestUnzipWithStats_DefaultLimits(t *testing.T) {
 		t.Errorf("stats = %d files, %d bytes; want 3 files, %d bytes", stats.FileCount, stats.TotalSize, 3*testEntrySize)
 	}
 }
+
+func TestUnzip_IgnoresArchiveModes(t *testing.T) {
+	entries := []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"pkg/locked/", os.ModeDir | 0o300},
+		{"pkg/locked/a.php", 0o200},
+		{"pkg/open/", os.ModeDir | os.ModeSticky | 0o777},
+		{"pkg/open/b.php", os.ModeSetuid | 0o777},
+		{"pkg/c.php", 0o000},
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
+		hdr.SetMode(e.mode)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !e.mode.IsDir() {
+			if _, err := w.Write([]byte("<?php echo 1;")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "out")
+	if _, err := UnzipWithStats(writeArchive(t, buf.Bytes()), dest); err != nil {
+		t.Fatalf("UnzipWithStats: %v", err)
+	}
+
+	err := filepath.WalkDir(dest, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode()
+		if mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+			t.Errorf("%s: special bits applied from the archive: %v", path, mode)
+		}
+		perm := mode.Perm()
+		if d.IsDir() {
+			if perm&0o700 != 0o700 || perm&^0o750 != 0 {
+				t.Errorf("%s: directory mode %v, want 0750", path, perm)
+			}
+		} else if perm != 0o600 {
+			t.Errorf("%s: file mode %v, want 0600", path, perm)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking the extracted tree: %v", err)
+	}
+
+	if err := CompressSourceDir(dest); err != nil {
+		t.Errorf("CompressSourceDir: %v", err)
+	}
+	if err := os.RemoveAll(dest); err != nil {
+		t.Fatalf("the extracted tree cannot be removed: %v", err)
+	}
+}
