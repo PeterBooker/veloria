@@ -38,7 +38,7 @@ The ZIP URL comes from upstream metadata, so the download client is restricted: 
 
 Extraction is bounded per archive: 256 MiB per file, 4 GiB in total, and 250,000 entries. An archive over a limit fails and its partial output is removed.
 
-The failed-indexing list on the public data source pages shows a fixed category per failure (`Download not found`, `Download unavailable`, `Invalid archive`, `Indexing failed`). The full error text is kept in the `index_events` table and the server log.
+The failed-indexing list on the public data source pages shows a fixed category per failure (`Download not found`, `Download unavailable`, `Invalid archive`, `Indexing failed`). The error text is kept for operators: the server keeps only the last 64 KiB of the subprocess's stdout and stderr, logs the error from that, and stores its first 4 KiB in the `index_events` table.
 
 A slug that breaks the rule above (for example `.`, `..`, or anything containing a dot, slash, quote, or whitespace) is rejected before anything is downloaded or written. The same rule (`repo.ValidSlug`) is applied when upstream records are ingested: a record with an invalid slug is skipped with a warning and never saved or indexed.
 
