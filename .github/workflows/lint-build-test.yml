@@ -14,16 +14,16 @@ jobs:
     env:
       GOEXPERIMENT: jsonv2,greenteagc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
-          go-version: '1.26.0'
+          go-version: '1.27.4'
           cache: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: 'npm'
@@ -41,10 +41,10 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.11
+          version: v2.15
 
       - name: Install gosec
-        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.22.10
+        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
 
       - name: Run Gosec Security Scanner
         run: $(go env GOPATH)/bin/gosec -exclude-generated -exclude-dir=internal/codesearch ./...
