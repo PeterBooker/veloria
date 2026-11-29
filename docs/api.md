@@ -202,7 +202,7 @@ Tool limits:
 - `list_files`, `read_file`, and `grep_file` share 4 slots. A call that waits 5 seconds for a free slot fails with `file tools are busy, try again later`.
 - `list_files` returns the first 5,000 files and says when the listing was capped.
 - `read_file` returns at most 500 lines or 1 MB per call, with a `start_line` hint when the file continues. The total line count is only reported when the read reached the end of the file.
-- `grep_file` returns lines of at most 250 characters, and scans at most 8 MB of each file and 128 MB per call. The result says when a scan limit left the search incomplete.
+- `grep_file` accepts a `query` of at most 255 bytes that compiles to at most 1,000 regex instructions (large repeat counts such as `.{1000}` exceed this), and has a 30 second deadline. It matches only the first 64 KB of each line, returns lines of at most 250 characters, and scans at most 8 MB of each file and 128 MB per call. The result says when a scan limit, including a longer line, left the search incomplete.
 
 ## Web Routes
 

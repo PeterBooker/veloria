@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"time"
 
@@ -76,6 +77,8 @@ const (
 	fileToolSlots = 4
 	// fileToolSlotWait bounds how long a file tool call waits for a free slot.
 	fileToolSlotWait = 5 * time.Second
+	// mcpGrepTimeout bounds how long one grep_file call may hold a file tool slot.
+	mcpGrepTimeout = 30 * time.Second
 )
 
 var (
@@ -145,6 +148,7 @@ type DirectService struct {
 	// The slots are per service; the application runs a single one.
 	searchSlots *slotLimiter
 	fileSlots   *slotLimiter
+	grepTimeout time.Duration
 }
 
 // NewDirectService creates a DirectService backed by the application's
@@ -156,6 +160,7 @@ func NewDirectService(m *manager.Manager, db *gorm.DB, s3 storage.ResultStorage)
 		s3:          s3,
 		searchSlots: newSlotLimiter(mcpSearchSlots, mcpSearchSlotWait, errSearchBusy),
 		fileSlots:   newSlotLimiter(fileToolSlots, fileToolSlotWait, errFileToolsBusy),
+		grepTimeout: mcpGrepTimeout,
 	}
 }
 
@@ -810,11 +815,23 @@ const (
 	// than the trigram search engine does.
 	maxGrepLineLen     = 250
 	grepTruncateRadius = 100
+	// Matching costs about one step per program instruction per byte, so
+	// these three bound the work between two context checks to about half
+	// a second on current hardware. The reader alone sees the context only when the scan buffer
+	// is refilled, and one buffer can hold up to maxScanLineBytes of lines.
+	maxGrepProgInsts      = 1000
+	maxGrepMatchLineBytes = 64 << 10
+	grepCheckBytes        = 4 << 10
 )
+
+var errGrepTooComplex = fmt.Errorf("query is too complex: it compiles to more than %d regex instructions, use smaller repeat counts", maxGrepProgInsts)
 
 func (s *DirectService) GrepFile(ctx context.Context, params GrepFileParams) (*GrepFileResponse, error) {
 	if !isValidRepo(params.Repo) {
 		return nil, fmt.Errorf("unknown repo: %s", params.Repo)
+	}
+	if len(params.Query) > index.MaxPatternLen {
+		return nil, index.ErrPatternTooLong
 	}
 
 	sourceDir, err := s.manager.ResolveSourceDir(params.Repo, params.Slug)
@@ -827,9 +844,9 @@ func (s *DirectService) GrepFile(ctx context.Context, params GrepFileParams) (*G
 	if !params.CaseSensitive {
 		pattern = "(?i)" + pattern
 	}
-	re, err := regexp.Compile(pattern)
+	re, err := compileGrepPattern(pattern)
 	if err != nil {
-		return nil, fmt.Errorf("invalid regex: %w", err)
+		return nil, err
 	}
 
 	contextLines := clampInt(params.ContextLines, 0, maxContext)
@@ -838,6 +855,9 @@ func (s *DirectService) GrepFile(ctx context.Context, params GrepFileParams) (*G
 		return nil, err
 	}
 	defer s.fileSlots.release()
+
+	ctx, cancel := context.WithTimeout(ctx, s.grepTimeout)
+	defer cancel()
 
 	resp := &GrepFileResponse{
 		Slug:  params.Slug,
@@ -850,6 +870,27 @@ func (s *DirectService) GrepFile(ctx context.Context, params GrepFileParams) (*G
 	}
 
 	return resp, nil
+}
+
+// compileGrepPattern compiles a grep_file pattern, rejecting one whose program
+// has more than maxGrepProgInsts instructions.
+func compileGrepPattern(pattern string) (*regexp.Regexp, error) {
+	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return nil, fmt.Errorf("invalid regex: %w", err)
+	}
+	prog, err := syntax.Compile(parsed.Simplify())
+	if err != nil {
+		return nil, fmt.Errorf("invalid regex: %w", err)
+	}
+	if len(prog.Inst) > maxGrepProgInsts {
+		return nil, errGrepTooComplex
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, fmt.Errorf("invalid regex: %w", err)
+	}
+	return re, nil
 }
 
 // grepTree greps the files under slugDir whose base name matches the fileMatch
@@ -921,7 +962,8 @@ func grepTree(ctx context.Context, slugDir, fileMatch string, re *regexp.Regexp,
 // with optional context lines, transparently handling gzip-compressed sources.
 // Only the ring of context lines is held in memory, and at most limit
 // decompressed bytes are read: read reports how many, and truncated whether
-// the file went on past the limit. buf is the scan buffer, which the caller
+// the file went on past the limit or a line was longer than
+// maxGrepMatchLineBytes, past which it is not matched. buf is the scan buffer, which the caller
 // reuses across files.
 func grepSingleFile(ctx context.Context, path string, re *regexp.Regexp, contextLines, maxMatches int, limit int64, buf []byte) (matches []GrepLineMatch, read int64, truncated bool, err error) {
 	src, err := openSourceFile(path)
@@ -939,9 +981,17 @@ func grepSingleFile(ctx context.Context, path string, re *regexp.Regexp, context
 		pending []int // indexes of matches still collecting After lines
 		lineNum int
 		capped  bool
+		cut     bool
+		work    int // bytes matched since the last context check
 	)
 	for scanner.Scan() {
 		lineNum++
+		if work >= grepCheckBytes {
+			if err := ctx.Err(); err != nil {
+				return nil, limit - limited.remaining, false, err
+			}
+			work = 0
+		}
 		line := scanner.Bytes()
 
 		if len(pending) > 0 {
@@ -957,10 +1007,17 @@ func grepSingleFile(ctx context.Context, path string, re *regexp.Regexp, context
 		}
 
 		if len(matches) < maxMatches {
-			if re.Match(line) {
+			matchable := line
+			if len(matchable) > maxGrepMatchLineBytes {
+				matchable = matchable[:maxGrepMatchLineBytes]
+				cut = true
+			}
+			// Every match also pays a fixed cost per instruction.
+			work += len(matchable) + 1
+			if re.Match(matchable) {
 				matches = append(matches, GrepLineMatch{
 					Line:    lineNum,
-					Content: truncateMatchLine(line, re),
+					Content: truncateMatchLine(matchable, re),
 					Before:  before.lines(),
 				})
 				if contextLines > 0 {
@@ -986,7 +1043,7 @@ func grepSingleFile(ctx context.Context, path string, re *regexp.Regexp, context
 		truncated = n > 0
 	}
 
-	return matches, read, truncated, nil
+	return matches, read, truncated || cut, nil
 }
 
 // lineRing holds the last len(bufs) lines of a scan, each cut to
