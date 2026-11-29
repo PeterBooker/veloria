@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -231,13 +232,20 @@ func (r *ExtensionStore[T]) LoadIndexes() error {
 		var loadedIdx *index.Index
 		var loadedPath string
 		for _, info := range indexes {
-			idx := index.Open(info.path)
-			if idx != nil {
+			idx, err := index.Open(info.path)
+			if err == nil {
 				loadedIdx = idx
 				loadedPath = info.path
 				break
 			}
-			r.l.Warn("Failed to open index, removing", zap.String("path", info.path))
+			// Only invalid or missing data is deleted. Other errors (EMFILE,
+			// ENOMEM) can hit every index at once, and deleting on them would
+			// force a full reindex.
+			if !errors.Is(err, index.ErrCorruptIndex) && !errors.Is(err, fs.ErrNotExist) {
+				r.l.Error("Failed to open index, skipping", zap.String("path", info.path), zap.Error(err))
+				break
+			}
+			r.l.Warn("Failed to open index, removing", zap.String("path", info.path), zap.Error(err))
 			if err := os.RemoveAll(info.path); err != nil {
 				r.l.Warn("Failed to remove index", zap.String("path", info.path), zap.Error(err))
 			}
@@ -686,10 +694,10 @@ func (r *ExtensionStore[T]) makeIndexTask(taskExt T, taskSlug, taskSource string
 				r.saveExtractStats(taskSlug, taskSource, taskExt.GetName(), result.Stats)
 			}
 
-			newIdx := index.Open(result.IndexPath)
-			if newIdx == nil {
-				r.l.Error("Failed to open new index", zap.String("path", result.IndexPath))
-				return fmt.Errorf("failed to open new index at %s", result.IndexPath)
+			newIdx, err := index.Open(result.IndexPath)
+			if err != nil {
+				r.l.Error("Failed to open new index", zap.String("path", result.IndexPath), zap.Error(err))
+				return fmt.Errorf("failed to open new index at %s: %w", result.IndexPath, err)
 			}
 
 			if err := r.UpdateIndex(newIdx, taskSlug); err != nil {

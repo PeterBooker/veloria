@@ -30,9 +30,9 @@ func buildTestIndex(t *testing.T, n int) (*Index, string) {
 	}
 	IndexDirToFile(sourceDir, filepath.Join(indexDir, "trigrams"), "")
 
-	idx := Open(indexDir)
-	if idx == nil {
-		t.Fatal("failed to open built index")
+	idx, err := Open(indexDir)
+	if err != nil {
+		t.Fatalf("failed to open built index: %v", err)
 	}
 	t.Cleanup(idx.Close)
 	return idx, sourceDir
