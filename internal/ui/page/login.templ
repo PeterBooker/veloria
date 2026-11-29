@@ -28,6 +28,8 @@ templ Login(data ui.LoginData) {
 									Authentication failed. Please try again.
 								} else if data.Error == "user_failed" {
 									Failed to process your account. Please try again.
+								} else if data.Error == "email_unverified" {
+									This provider did not confirm that your email address is verified. Verify it with the provider, or sign in with the provider you used before.
 								} else if data.Error == "session_failed" {
 									Failed to create session. Please try again.
 								} else {

@@ -3,11 +3,13 @@ package search
 import (
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -26,7 +28,6 @@ import (
 	"veloria/internal/repo"
 	searchmodel "veloria/internal/search/model"
 	"veloria/internal/telemetry"
-	typespb "veloria/internal/types"
 	uipage "veloria/internal/ui/page"
 	"veloria/internal/ui/partial"
 	"veloria/internal/web"
@@ -46,7 +47,7 @@ func ViewPage(d *web.Deps) http.HandlerFunc {
 			return
 		}
 		if idStr != id.String() {
-			http.Redirect(w, r, "/search/"+id.String(), http.StatusMovedPermanently)
+			http.Redirect(w, r, "/search/"+id.String(), http.StatusMovedPermanently) // #nosec G710 -- fixed same-site path built from a parsed UUID
 			return
 		}
 
@@ -125,7 +126,7 @@ func SearchExtensionsPartial(d *web.Deps) http.HandlerFunc {
 			if q != "" {
 				target += "?" + q
 			}
-			http.Redirect(w, r, target, http.StatusMovedPermanently)
+			http.Redirect(w, r, target, http.StatusMovedPermanently) // #nosec G710 -- fixed same-site path built from a parsed UUID; only the query is carried over
 			return
 		}
 
@@ -148,33 +149,22 @@ func SearchExtensionsPartial(d *web.Deps) http.HandlerFunc {
 		}
 		search := strings.ToLower(r.URL.Query().Get("search"))
 
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-
-		var protoResults typespb.SearchResponse
-		if err := d.S3().DownloadResult(ctx, s.ID.String(), &protoResults); err != nil {
+		all, err := loadSummaries(r.Context(), d, s.ID.String())
+		if err != nil {
 			http.Error(w, "failed to load results", http.StatusInternalServerError)
 			return
 		}
 
-		results := searchmodel.SearchResponseFromProto(&protoResults)
-
-		// Build summaries, filtering by search term if provided.
+		// Filter by search term if provided.
 		var summaries []web.ExtensionResultSummary
-		for _, result := range results.Results {
+		for _, summary := range all {
 			if search != "" {
-				if !strings.Contains(strings.ToLower(result.Name), search) &&
-					!strings.Contains(strings.ToLower(result.Slug), search) {
+				if !strings.Contains(strings.ToLower(summary.Name), search) &&
+					!strings.Contains(strings.ToLower(summary.Slug), search) {
 					continue
 				}
 			}
-			summaries = append(summaries, web.ExtensionResultSummary{
-				Slug:           result.Slug,
-				Name:           result.Name,
-				Version:        result.Version,
-				ActiveInstalls: result.ActiveInstalls,
-				TotalMatches:   result.TotalMatches,
-			})
+			summaries = append(summaries, summary)
 		}
 
 		total := len(summaries)
@@ -234,16 +224,11 @@ func ExportCSV(d *web.Deps) http.HandlerFunc {
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-
-		var protoResults typespb.SearchResponse
-		if err := d.S3().DownloadResult(ctx, s.ID.String(), &protoResults); err != nil {
+		results, err := loadResults(r.Context(), d, s.ID.String())
+		if err != nil {
 			http.Error(w, "failed to load results", http.StatusInternalServerError)
 			return
 		}
-
-		results := searchmodel.SearchResponseFromProto(&protoResults)
 
 		w.Header().Set("Content-Type", "text/csv")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="search-%s.csv"`, s.ID))
@@ -279,18 +264,47 @@ func writeResultsCSV(w io.Writer, results *manager.SearchResponse) {
 }
 
 // csvCell neutralizes a cell that a spreadsheet application would otherwise
-// treat as a formula. A cell whose first character is '=', '+', '-', '@', tab
-// or carriage return is prefixed with a single quote, as OWASP recommends for
-// CSV injection.
+// treat as a formula. A single quote goes before '=', '+', '-', '@', tab or
+// carriage return wherever one starts the cell or follows ',', ';' or tab, as
+// OWASP recommends for CSV injection: spreadsheets in locales that use ';' as
+// the list separator, or that detect tab, split the field at those characters
+// and would otherwise read the next piece as a new formula cell. Double quotes
+// before the trigger are skipped because lenient parsers drop them.
 func csvCell(s string) string {
-	if s == "" {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(s); i++ {
+		if !isCSVFormulaTrigger(s[i]) {
+			continue
+		}
+		j := i - 1
+		for j >= 0 && s[j] == '"' {
+			j--
+		}
+		if j >= 0 && !isCSVDelimiter(s[j]) {
+			continue
+		}
+		b.WriteString(s[last:i])
+		b.WriteByte('\'')
+		last = i
+	}
+	if b.Len() == 0 {
 		return s
 	}
-	switch s[0] {
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func isCSVFormulaTrigger(c byte) bool {
+	switch c {
 	case '=', '+', '-', '@', '\t', '\r':
-		return "'" + s
+		return true
 	}
-	return s
+	return false
+}
+
+func isCSVDelimiter(c byte) bool {
+	return c == ',' || c == ';' || c == '\t'
 }
 
 // SubmitSearch handles search form submissions by creating a search record
@@ -479,7 +493,7 @@ func MyListRedirect() http.HandlerFunc {
 		if pageStr := r.URL.Query().Get("page"); pageStr != "" {
 			target += "?page=" + pageStr
 		}
-		http.Redirect(w, r, target, http.StatusMovedPermanently)
+		http.Redirect(w, r, target, http.StatusMovedPermanently) // #nosec G710 -- fixed same-site path; page only lands in the query string
 	}
 }
 
@@ -567,7 +581,7 @@ func ExtensionResultsPage(d *web.Deps) http.HandlerFunc {
 		}
 		slug := chi.URLParam(r, "slug")
 		if idStr != id.String() {
-			http.Redirect(w, r, "/search/"+id.String()+"/extension/"+slug, http.StatusMovedPermanently)
+			http.Redirect(w, r, "/search/"+id.String()+"/extension/"+slug, http.StatusMovedPermanently) // #nosec G710 -- slug follows a fixed same-site prefix, so the target stays on this site
 			return
 		}
 		if slug == "" {
@@ -585,16 +599,12 @@ func ExtensionResultsPage(d *web.Deps) http.HandlerFunc {
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-
-		var protoResults typespb.SearchResponse
-		if err := d.S3().DownloadResult(ctx, s.ID.String(), &protoResults); err != nil {
+		results, err := loadResults(r.Context(), d, s.ID.String())
+		if err != nil {
 			http.Error(w, "failed to load results", http.StatusInternalServerError)
 			return
 		}
 
-		results := searchmodel.SearchResponseFromProto(&protoResults)
 		var match *manager.SearchResult
 		for _, result := range results.Results {
 			if result.Slug == slug {
@@ -637,7 +647,7 @@ func ContextPage(d *web.Deps) http.HandlerFunc {
 		}
 
 		lineNumber, err := strconv.Atoi(lineStr)
-		if err != nil || lineNumber <= 0 {
+		if err != nil || lineNumber <= 0 || lineNumber > web.MaxContextLine {
 			data.Error = "Invalid line number."
 			renderSearchContext(d, w, r, data)
 			return
@@ -656,14 +666,27 @@ func ContextPage(d *web.Deps) http.HandlerFunc {
 			return
 		}
 
-		fullPath, err := web.SafeJoin(sourceDir, filename)
+		// Result filenames start with the slug; reads stay inside that slug's
+		// own directory so sibling staging and old trees are never served.
+		rel, ok := strings.CutPrefix(filename, slug+"/")
+		if !ok {
+			data.Error = "Invalid file path."
+			renderSearchContext(d, w, r, data)
+			return
+		}
+		fullPath, err := web.SafeJoin(filepath.Join(sourceDir, slug), rel)
 		if err != nil {
 			data.Error = "Invalid file path."
 			renderSearchContext(d, w, r, data)
 			return
 		}
 
-		lines, err := web.ReadContextLines(fullPath, lineNumber, 4)
+		lines, err := web.ReadContextLines(r.Context(), fullPath, lineNumber, 4)
+		if errors.Is(err, web.ErrContextTooLarge) {
+			data.Error = "This line is too far into the file to show context."
+			renderSearchContext(d, w, r, data)
+			return
+		}
 		if err != nil {
 			data.Error = "Unable to load file context."
 			renderSearchContext(d, w, r, data)

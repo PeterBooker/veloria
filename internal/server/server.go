@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"veloria/internal/config"
@@ -90,8 +92,7 @@ func New(handler http.Handler, c *config.Config, l *zap.Logger) (*Server, error)
 		s.redirect = &http.Server{
 			Addr: ":80",
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				target := "https://" + req.Host + req.URL.RequestURI()
-				http.Redirect(w, req, target, http.StatusMovedPermanently)
+				http.Redirect(w, req, httpsRedirectTarget(req, domains), http.StatusMovedPermanently) // #nosec G710 -- host is limited to the managed domains
 			}),
 			ReadTimeout:       5 * time.Second,
 			ReadHeaderTimeout: 5 * time.Second,
@@ -161,4 +162,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 	}
 	return firstErr
+}
+
+// httpsRedirectTarget only echoes a Host the server holds a certificate for,
+// so the plain-HTTP listener cannot be used to redirect to arbitrary hosts.
+func httpsRedirectTarget(req *http.Request, domains []string) string {
+	host := strings.TrimSuffix(req.Host, ":80")
+	if !slices.Contains(domains, host) {
+		host = domains[0]
+	}
+	return "https://" + host + req.URL.RequestURI()
 }

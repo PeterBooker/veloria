@@ -2,7 +2,7 @@
 
 All API endpoints are under `/api/v1/`. Requests must include `Content-Type: application/json`.
 
-Rate limiting is enabled by default: 100 requests/minute for general API routes, 10 requests/minute for search. The web search form (`POST /search`) has the same 10 requests/minute limit, and the search lists (`GET /searches` and `GET /searches/own`) share a 60 requests/minute limit.
+Rate limiting is enabled by default: 100 requests/minute for general API routes, 10 requests/minute for search. The web search form (`POST /search`) has the same 10 requests/minute limit, and the search lists (`GET /searches` and `GET /searches/own`) share a 60 requests/minute limit. The search result partials and CSV export (`/search/{uuid}/extensions`, `/search/{uuid}/extension/{slug}` and `/search/{uuid}/export`) share a limit of 60 requests/minute. The search context modal (`GET /search/{uuid}/context`) has its own limit of 60 requests/minute.
 
 ## Response Format
 
@@ -202,7 +202,7 @@ Tool limits:
 - `list_files`, `read_file`, and `grep_file` share 4 slots. A call that waits 5 seconds for a free slot fails with `file tools are busy, try again later`.
 - `list_files` returns the first 5,000 files and says when the listing was capped.
 - `read_file` returns at most 500 lines or 1 MB per call, with a `start_line` hint when the file continues. The total line count is only reported when the read reached the end of the file.
-- `grep_file` returns lines of at most 250 characters, and scans at most 8 MB of each file and 128 MB per call. The result says when a scan limit left the search incomplete.
+- `grep_file` accepts a `query` of at most 255 bytes that compiles to at most 1,000 regex instructions (large repeat counts such as `.{1000}` exceed this), and has a 30 second deadline. It matches only the first 64 KB of each line, returns lines of at most 250 characters, and scans at most 8 MB of each file and 128 MB per call. The result says when a scan limit, including a longer line, left the search incomplete.
 
 ## Web Routes
 
@@ -223,10 +223,10 @@ These serve the HTML web interface:
 | GET | `/data-sources/cores/{version}` | Core detail page |
 | GET | `/searches` | Public search list (rate limited, 60 requests/minute) |
 | GET | `/search/{uuid}` | Search result page |
-| GET | `/search/{uuid}/context` | Search context page |
-| GET | `/search/{uuid}/extensions` | Search extensions partial (htmx) |
-| GET | `/search/{uuid}/extension/{slug}` | Extension-specific results page |
-| GET | `/search/{uuid}/export` | Export search results as CSV |
+| GET | `/search/{uuid}/context` | Search context page (rate limited) |
+| GET | `/search/{uuid}/extensions` | Search extensions partial (htmx, rate limited) |
+| GET | `/search/{uuid}/extension/{slug}` | Extension-specific results page (rate limited) |
+| GET | `/search/{uuid}/export` | Export search results as CSV (rate limited) |
 | GET | `/search/{uuid}/og.png` | OG image for search (rate limited) |
 | POST | `/search` | Submit search (web form, rate limited) |
 | GET | `/searches/own` | Current user's searches (rate limited, shares the `/searches` limit) |

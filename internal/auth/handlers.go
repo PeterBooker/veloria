@@ -14,6 +14,11 @@ import (
 	"veloria/internal/user"
 )
 
+var (
+	errNoProviderID    = errors.New("provider returned no account ID")
+	errEmailUnverified = errors.New("provider did not assert a verified email")
+)
+
 // Handler handles OAuth authentication routes.
 type Handler struct {
 	db           *gorm.DB
@@ -75,6 +80,11 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 
 	// Find or create user
 	u, err := h.resolveUser(gothUser)
+	if errors.Is(err, errEmailUnverified) {
+		h.log.Warn("Refused OAuth login without a verified email", zap.String("provider", provider))
+		http.Redirect(w, r, "/login?error=email_unverified", http.StatusSeeOther)
+		return
+	}
 	if err != nil {
 		h.log.Error("Failed to process user", zap.Error(err), zap.String("provider", provider))
 		http.Redirect(w, r, "/login?error=user_failed", http.StatusSeeOther)
@@ -103,6 +113,10 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) findOrCreateUser(gothUser goth.User) (*user.User, error) {
+	if gothUser.UserID == "" {
+		return nil, errNoProviderID
+	}
+
 	// Check if OAuth identity exists
 	var identity OAuthIdentity
 	err := h.db.Where("provider = ? AND provider_id = ?",
@@ -121,6 +135,12 @@ func (h *Handler) findOrCreateUser(gothUser goth.User) (*user.User, error) {
 
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
+	}
+
+	// The email both links to an existing account and claims the address for a
+	// new one, so it must be one the provider says the account holder controls.
+	if !emailVerified(gothUser) {
+		return nil, errEmailUnverified
 	}
 
 	// Check if user exists with same email
@@ -184,6 +204,27 @@ func (h *Handler) findOrCreateUser(gothUser goth.User) (*user.User, error) {
 	}
 
 	return &newUser, nil
+}
+
+// emailVerified reports whether the provider asserts that the account holder
+// controls gothUser.Email.
+func emailVerified(gothUser goth.User) bool {
+	if gothUser.Email == "" {
+		return false
+	}
+	switch Provider(gothUser.Provider) {
+	case ProviderGitHub:
+		// goth returns either the public profile email, which GitHub only allows
+		// to be a verified address, or the primary address if it is verified.
+		return true
+	case ProviderGitLab:
+		confirmed, _ := gothUser.RawData["confirmed_at"].(string)
+		return confirmed != ""
+	case ProviderAtlassian:
+		verified, _ := gothUser.RawData["email_verified"].(bool)
+		return verified
+	}
+	return false
 }
 
 func (h *Handler) updateOAuthTokens(identity *OAuthIdentity, gothUser goth.User) {

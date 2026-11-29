@@ -1,7 +1,7 @@
 # Claude Code Agent Instructions for Veloria
 
 **System:** Veloria - Code Search Engine for the WordPress Ecosystem
-**Tech Stack:** Go 1.26.0, PostgreSQL 17, MinIO/S3, trigram search (forked google/codesearch)
+**Tech Stack:** Go 1.27, PostgreSQL 17, MinIO/S3, trigram search (forked google/codesearch)
 **Status:** Production - High-Performance Search Service
 
 ---
@@ -229,7 +229,7 @@ Veloria provides:
 
 | Component | Technology |
 |-----------|------------|
-| Language | Go 1.26.0 (min 1.26.0) |
+| Language | Go 1.27 (min 1.27.0) |
 | Router | chi/v5 |
 | Database | PostgreSQL 17 (GORM) |
 | Search Engine | Trigram indexing (forked from google/codesearch, in `internal/codesearch/`) |

@@ -218,18 +218,25 @@ func (pr *PluginStore) discoverNewPlugins() ([]*Plugin, error) {
 
 	pr.l.Info("Starting full plugin discovery via API", zap.Int("known", len(known)))
 
+	ctx, cancel := withCatalogDeadline(pr.ctx)
+	defer cancel()
+	budget := newCatalogBudget(pr.l, string(TypePlugins))
+
 	var result []*Plugin
 	var skipped, metadataUpdated int
 
 	for page := 1; ; page++ {
-		if pr.ctx.Err() != nil {
-			return nil, pr.ctx.Err()
+		if err := budget.beforePage(ctx, page); err != nil {
+			return nil, err
 		}
 
 		pageURL := fmt.Sprintf("%s?action=query_plugins&browse=updated&posts_per_page=100&page=%d", basePluginsURL, page)
-		plugins, info, err := fetchPluginPage(pr.ctx, pr.api, pageURL)
+		plugins, info, err := fetchPluginPage(ctx, pr.api, pageURL)
 		if err != nil {
-			return nil, fmt.Errorf("failed to fetch plugin page %d: %w", page, err)
+			return nil, budget.fetchError(ctx, page, fmt.Errorf("failed to fetch plugin page %d: %w", page, err))
+		}
+		if err := budget.addRecords(page, len(plugins)); err != nil {
+			return nil, err
 		}
 
 		if len(plugins) == 0 {
@@ -380,15 +387,25 @@ func FetchPluginUpdates(ctx context.Context, c *config.Config, api *APIClient, l
 // collects those updated since the given watermark (with a 2-hour overlap margin).
 func FetchPluginsSince(ctx context.Context, api *APIClient, l *zap.Logger, since time.Time) ([]Plugin, error) {
 	threshold := since.Add(-2 * time.Hour)
+	ctx, cancel := withCatalogDeadline(ctx)
+	defer cancel()
+	budget := newCatalogBudget(l, string(TypePlugins))
 
 	var all []Plugin
 	var parseFailures int
 	for page := 1; ; page++ {
+		if err := budget.beforePage(ctx, page); err != nil {
+			return nil, err
+		}
+
 		url := fmt.Sprintf("%s?action=query_plugins&browse=updated&posts_per_page=100&page=%d", basePluginsURL, page)
 
 		plugins, info, err := fetchPluginPage(ctx, api, url)
 		if err != nil {
-			return nil, fmt.Errorf("failed to fetch page %d: %w", page, err)
+			return nil, budget.fetchError(ctx, page, fmt.Errorf("failed to fetch page %d: %w", page, err))
+		}
+		if err := budget.addRecords(page, len(plugins)); err != nil {
+			return nil, err
 		}
 
 		if len(plugins) == 0 {

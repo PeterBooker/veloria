@@ -115,8 +115,9 @@ func (ie *IndexedExtension) SearchCompiled(ctx context.Context, cs *index.Compil
 }
 
 // UpdateIndex safely swaps the current index with a new one.
-// The old index is closed asynchronously after a delay to ensure no readers
-// are still accessing the mmap'd files.
+// The old index is closed after a delay so searches that picked it up just
+// before the swap still scan it; Close keeps the mapping until the last of
+// them finishes.
 func (ie *IndexedExtension) UpdateIndex(idx *index.Index) {
 	ie.mu.Lock()
 	oldIdx := ie.idx

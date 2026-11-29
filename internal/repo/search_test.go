@@ -46,9 +46,9 @@ func newSearchStore(t *testing.T, extensions, files, concurrency int) *Extension
 		}
 		index.IndexDirToFile(sourceDir, filepath.Join(indexDir, "trigrams"), "")
 
-		idx := index.Open(indexDir)
-		if idx == nil {
-			t.Fatalf("failed to open index for %s", slug)
+		idx, err := index.Open(indexDir)
+		if err != nil {
+			t.Fatalf("failed to open index for %s: %v", slug, err)
 		}
 		t.Cleanup(idx.Close)
 

@@ -167,7 +167,13 @@ const (
 	failureIndexing            = "Indexing failed"
 )
 
-// failedIndexRow is one unindexed extension with its latest stored error.
+// failureMessagePrefixLen is how much of a stored error the failed-indexing
+// page reads: enough for failureCategory's prefixes, and no more, because the
+// stored text can be kilobytes of the index child's stderr.
+const failureMessagePrefixLen = 64
+
+// failedIndexRow is one unindexed extension with the start of its latest
+// stored error.
 type failedIndexRow struct {
 	Slug         string
 	ErrorMessage string
@@ -251,7 +257,7 @@ func FailedIndexPartial(d *Deps, repoType string) http.HandlerFunc {
 			       COALESCE(t.last_attempt_at, t.created_at) AS created_at
 			FROM `+table+` t
 			LEFT JOIN LATERAL (
-				SELECT error_message
+				SELECT LEFT(error_message, ?) AS error_message
 				FROM index_events
 				WHERE repo_type = ? AND slug = t.`+slugCol+` AND status = 'failed'
 				ORDER BY created_at DESC
@@ -259,7 +265,7 @@ func FailedIndexPartial(d *Deps, repoType string) http.HandlerFunc {
 			) ie ON true
 			WHERE t.deleted_at IS NULL AND t.index_status != 'indexed'
 			ORDER BY t.last_attempt_at DESC NULLS LAST
-			LIMIT ? OFFSET ?`, repoType, pageSize, offset).Scan(&rows)
+			LIMIT ? OFFSET ?`, failureMessagePrefixLen, repoType, pageSize, offset).Scan(&rows)
 
 		data := FailedIndexData{
 			DataSource: repoType,
