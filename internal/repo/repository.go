@@ -587,8 +587,19 @@ func (r *ExtensionStore[T]) PrepareUpdates(fetchFn func() ([]T, error), saveFn f
 			continue
 		}
 
+		// The store, index and source directories are keyed by slug alone, so
+		// a second source for a known slug would take over the first one's.
+		if existing, ok := r.Get(slug); ok && existing.GetSource() != ext.GetSource() {
+			r.l.Warn("Skipping extension whose slug belongs to another source", zap.String("type", string(r.repoType)), zap.String("slug", slug), zap.String("source", ext.GetSource()), zap.String("existing_source", existing.GetSource()))
+			continue
+		}
+
 		// Save to database (do this sequentially to avoid DB contention)
 		if err := saveFn(r.db, ext); err != nil {
+			if errors.Is(err, ErrSlugSourceConflict) {
+				r.l.Warn("Skipping extension whose slug belongs to another source", zap.String("type", string(r.repoType)), zap.String("slug", slug), zap.String("source", ext.GetSource()))
+				continue
+			}
 			r.l.Error("Failed to save extension to DB", zap.String("type", string(r.repoType)), zap.String("slug", slug), zap.Error(err))
 			continue
 		}
@@ -616,6 +627,19 @@ func (r *ExtensionStore[T]) PrepareUpdates(fetchFn func() ([]T, error), saveFn f
 	}
 
 	return tasks, nil
+}
+
+// checkSlugSource returns ErrSlugSourceConflict when table already has a row
+// for slug under a source other than source.
+func checkSlugSource(db *gorm.DB, table, slug, source string) error {
+	var n int64
+	if err := db.Table(table).Where("slug = ? AND source <> ?", slug, source).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrSlugSourceConflict
+	}
+	return nil
 }
 
 // MakeReindexTask creates an IndexTask for re-indexing an already-loaded extension.
