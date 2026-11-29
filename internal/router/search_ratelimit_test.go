@@ -1,6 +1,7 @@
 package router
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -61,6 +62,43 @@ func TestWebSearchRateLimitCanBeDisabled(t *testing.T) {
 	h := newSearchTestRouter(false)
 	for i := 1; i <= 15; i++ {
 		if code := postSearchForm(h, "203.0.113.9:40000"); code == http.StatusTooManyRequests {
+			t.Fatalf("request %d was rate limited with rate limiting disabled", i)
+		}
+	}
+}
+
+func getSearchList(h http.Handler, remoteAddr string, page int) int {
+	r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/searches?page=%d", page), nil)
+	r.RemoteAddr = remoteAddr
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Code
+}
+
+// Paging through the public search list runs a count and an offset query per
+// request, so it is limited to sixty pages a minute per address.
+func TestSearchListIsRateLimited(t *testing.T) {
+	const peer = "203.0.113.9:40000"
+	h := newSearchTestRouter(true)
+
+	for i := 1; i <= 60; i++ {
+		if code := getSearchList(h, peer, i); code == http.StatusTooManyRequests {
+			t.Fatalf("request %d from one address was rate limited, want the first sixty allowed", i)
+		}
+	}
+	if code := getSearchList(h, peer, 61); code != http.StatusTooManyRequests {
+		t.Fatalf("request 61 in a minute from one address: got HTTP %d, want 429", code)
+	}
+
+	if code := getSearchList(h, "198.51.100.7:40000", 1); code == http.StatusTooManyRequests {
+		t.Fatal("a second address was rate limited by the first address's requests")
+	}
+}
+
+func TestSearchListRateLimitCanBeDisabled(t *testing.T) {
+	h := newSearchTestRouter(false)
+	for i := 1; i <= 65; i++ {
+		if code := getSearchList(h, "203.0.113.9:40000", i); code == http.StatusTooManyRequests {
 			t.Fatalf("request %d was rate limited with rate limiting disabled", i)
 		}
 	}

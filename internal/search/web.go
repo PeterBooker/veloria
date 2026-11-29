@@ -504,7 +504,7 @@ func listSearches(d *web.Deps, w http.ResponseWriter, r *http.Request, view stri
 		}
 	}
 
-	query := d.DB().Model(&searchmodel.Search{})
+	query := d.DB().WithContext(r.Context()).Model(&searchmodel.Search{})
 	if view == "own" {
 		query = query.Where("user_id = ?", currentUser.ID)
 	} else {

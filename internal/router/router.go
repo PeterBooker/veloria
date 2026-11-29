@@ -128,7 +128,12 @@ func New(deps RouterDeps) *chi.Mux {
 		r.Get("/data-sources/plugins/{slug}", plugin.ViewPage(deps.WebDeps))
 		r.Get("/data-sources/themes/{slug}", theme.ViewPage(deps.WebDeps))
 		r.Get("/data-sources/cores/{version}", core.ViewPage(deps.WebDeps))
-		r.Get("/searches", search.ListPage(deps.WebDeps))
+		listSearches := search.ListPage(deps.WebDeps)
+		if opts.RateLimitEnabled {
+			r.With(httprate.LimitByIP(60, time.Minute)).Get("/searches", listSearches)
+		} else {
+			r.Get("/searches", listSearches)
+		}
 		r.Get("/search/{uuid}", search.ViewPage(deps.WebDeps))
 		r.Get("/search/{uuid}/context", search.ContextPage(deps.WebDeps))
 		r.Get("/search/{uuid}/extensions", search.SearchExtensionsPartial(deps.WebDeps))
