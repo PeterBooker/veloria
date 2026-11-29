@@ -16,7 +16,9 @@
 docker compose up -d
 ```
 
-This starts PostgreSQL, MinIO, and Mailpit. See `docker-compose.yml` for port mappings.
+This starts PostgreSQL, MinIO, Mailpit, and the observability stack. See `docker-compose.yml` for port mappings; every port is bound to `127.0.0.1`, so the services are reachable only from your machine. This stack is for development only and uses fixed credentials.
+
+Grafana (`http://localhost:3000`) opens without a login as a Viewer who can use Explore. Sign in as `admin` (password `admin` on first start) to save dashboards or change data sources.
 
 ### 2. Configure Environment
 

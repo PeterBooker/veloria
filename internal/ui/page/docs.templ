@@ -361,7 +361,20 @@ templ Docs(pd ui.PageData) {
 					<div class="mb-6">
 						<h3 class="text-xl font-semibold text-warn mb-3">1. Start Dependencies</h3>
 						<p class="text-sm text-text-dim leading-relaxed mb-3">
-							Create a docker-compose.yml for the required services:
+							Generate random credentials first. Docker Compose reads them from a <code class="text-accent-text font-mono text-xs">.env</code> file next to <code class="text-accent-text font-mono text-xs">docker-compose.yml</code>:
+						</p>
+						<div class="docs-code mb-3">
+							<code>
+								@templ.Raw(`cat > .env &lt;&lt;EOF
+DB_PASSWORD=$(openssl rand -hex 32)
+S3_ACCESS_KEY=veloria
+S3_SECRET_KEY=$(openssl rand -hex 32)
+EOF
+chmod 600 .env`)
+							</code>
+						</div>
+						<p class="text-sm text-text-dim leading-relaxed mb-3">
+							Then create a docker-compose.yml for the required services:
 						</p>
 						<div class="docs-code mb-3">
 							<code>
@@ -369,10 +382,10 @@ templ Docs(pd ui.PageData) {
   postgres:
     image: postgres:17-alpine
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: veloria
-      POSTGRES_PASSWORD: veloria
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
       POSTGRES_DB: veloria
     volumes:
       - veloria-postgres:/var/lib/postgresql/data
@@ -380,10 +393,10 @@ templ Docs(pd ui.PageData) {
   minio:
     image: minio/minio:latest
     ports:
-      - "9000:9000"
+      - "127.0.0.1:9000:9000"
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
     command: server /data --console-address ":9001"
     volumes:
       - veloria-minio:/data
@@ -394,6 +407,9 @@ volumes:
 							</code>
 						</div>
 						<div class="docs-code mb-3"><code>docker compose up -d</code></div>
+						<p class="text-sm text-text-dim leading-relaxed">
+							The ports are bound to <code class="text-accent-text font-mono text-xs">127.0.0.1</code>, so PostgreSQL and MinIO are reachable only from this host, where Veloria runs. Keep them that way: Docker publishes a port without a host address on every network interface, and its rules bypass host firewalls such as ufw.
+						</p>
 					</div>
 					@docsSelfHostingSteps()
 				</section>
