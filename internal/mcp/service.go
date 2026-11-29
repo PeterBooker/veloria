@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
@@ -145,6 +147,55 @@ type DirectService struct {
 	// The slots are per service; the application runs a single one.
 	searchSlots *slotLimiter
 	fileSlots   *slotLimiter
+
+	persisted *persistedSearches
+}
+
+// persistedSearches remembers which stored search holds each cached manager
+// response, so a cache hit returns that search instead of storing a copy.
+// Responses are held weakly and matched by identity: a match is the very
+// response that was stored, and the cache keeps no response longer than
+// manager.SearchCacheTTL.
+type persistedSearches struct {
+	mu        sync.Mutex
+	ids       map[weak.Pointer[manager.SearchResponse]]persistedSearch
+	lastSweep time.Time
+}
+
+type persistedSearch struct {
+	id    string
+	saved time.Time
+}
+
+func newPersistedSearches() *persistedSearches {
+	return &persistedSearches{ids: make(map[weak.Pointer[manager.SearchResponse]]persistedSearch)}
+}
+
+func (p *persistedSearches) get(resp *manager.SearchResponse) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	e, ok := p.ids[weak.Make(resp)]
+	if !ok || time.Since(e.saved) > manager.SearchCacheTTL {
+		return "", false
+	}
+	return e.id, true
+}
+
+func (p *persistedSearches) put(resp *manager.SearchResponse, id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	now := time.Now()
+	if now.Sub(p.lastSweep) > manager.SearchCacheTTL {
+		for k, e := range p.ids {
+			if now.Sub(e.saved) > manager.SearchCacheTTL {
+				delete(p.ids, k)
+			}
+		}
+		p.lastSweep = now
+	}
+	p.ids[weak.Make(resp)] = persistedSearch{id: id, saved: now}
 }
 
 // NewDirectService creates a DirectService backed by the application's
@@ -156,6 +207,7 @@ func NewDirectService(m *manager.Manager, db *gorm.DB, s3 storage.ResultStorage)
 		s3:          s3,
 		searchSlots: newSlotLimiter(mcpSearchSlots, mcpSearchSlotWait, errSearchBusy),
 		fileSlots:   newSlotLimiter(fileToolSlots, fileToolSlotWait, errFileToolsBusy),
+		persisted:   newPersistedSearches(),
 	}
 }
 
@@ -172,6 +224,10 @@ func (s *DirectService) Search(ctx context.Context, params SearchParams) (string
 
 	resp := convertManagerResponse(results)
 
+	if searchID, ok := s.persisted.get(results); ok {
+		return searchID, resp, nil
+	}
+
 	// Persist to DB + S3 so pagination loads from cache instead of re-searching.
 	searchID, err := s.persistSearch(ctx, params, results, resp)
 	if err != nil {
@@ -179,6 +235,7 @@ func (s *DirectService) Search(ctx context.Context, params SearchParams) (string
 		// Return results without a search_id.
 		return "", resp, nil
 	}
+	s.persisted.put(results, searchID)
 
 	return searchID, resp, nil
 }

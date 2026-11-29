@@ -622,6 +622,9 @@ type SearchParams struct {
 	OnProgress       ProgressFunc
 }
 
+// SearchCacheTTL is how long a search response stays in the result cache.
+const SearchCacheTTL = 60 * time.Second
+
 // searchCacheKey builds a cache key for a search query.
 func searchCacheKey(repoType string, term string, params *SearchParams) string {
 	return fmt.Sprintf("search:%s:%s:%v:%s:%s:%d",
@@ -735,7 +738,7 @@ func (m *Manager) search(ctx context.Context, repoType string, term string, para
 	response.Total = totalExtensions
 
 	if m.cache != nil {
-		m.cache.Set(cacheKey, response, 60*time.Second)
+		m.cache.Set(cacheKey, response, SearchCacheTTL)
 	}
 
 	return response, nil
