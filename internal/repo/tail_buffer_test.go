@@ -97,3 +97,27 @@ func TestTailBufferCutOnLineBoundary(t *testing.T) {
 	_, _ = tb.Write([]byte("cut1\nk2\n"))
 	assert.Equal(t, "k2\n", string(tb.Bytes()))
 }
+
+// EXTRACT_STATS lists the largest file paths from the archive, so it can be
+// longer than the kept stdout; the cut line must be skipped and INDEX_READY
+// still read.
+func TestRunIndexerCommandSkipsOversizedStats(t *testing.T) {
+	cmd := exec.Command("sh", "-c",
+		`printf 'EXTRACT_STATS:{"file_count":1,"largest_files":[{"path":"'; yes d/ | head -c 200000 | tr -d '\n'; printf '","size":1}]}\nINDEX_READY:/data/plugins/index/akismet\n'`)
+
+	result, err := runIndexerCommand(cmd)
+	require.NoError(t, err)
+	assert.Equal(t, "/data/plugins/index/akismet", result.IndexPath)
+	assert.Nil(t, result.Stats, "a cut EXTRACT_STATS line must be ignored")
+}
+
+func TestRunIndexerCommandReadsStatsNearTheLimit(t *testing.T) {
+	cmd := exec.Command("sh", "-c",
+		`printf 'EXTRACT_STATS:{"file_count":7,"largest_files":[{"path":"'; yes d/ | head -c 65400 | tr -d '\n'; printf '","size":1}]}\nINDEX_READY:/i\n'`)
+
+	result, err := runIndexerCommand(cmd)
+	require.NoError(t, err)
+	assert.Equal(t, "/i", result.IndexPath)
+	require.NotNil(t, result.Stats)
+	assert.Equal(t, 7, result.Stats.FileCount)
+}

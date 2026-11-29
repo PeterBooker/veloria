@@ -173,20 +173,22 @@ func (c *IndexCmd) Run() error {
 	// would race with subprocess exit and likely never complete.
 	_ = os.RemoveAll(oldDest)
 
-	// Output the index directory path so the server can load it.
-	// Format: INDEX_READY:<path>
-	fmt.Printf("INDEX_READY:%s\n", slugDir)
+	writeIndexMarkers(os.Stdout, slugDir, stats)
+	return nil
+}
 
-	// Output extraction stats as JSON.
-	// Format: EXTRACT_STATS:<json>
+// writeIndexMarkers reports the result to the server on stdout, one marker
+// per line: EXTRACT_STATS:<json>, then INDEX_READY:<path>. INDEX_READY goes
+// last because the server keeps only the tail of stdout, and the stats carry
+// archive paths that can make their line longer than that tail.
+func writeIndexMarkers(w io.Writer, slugDir string, stats *index.ExtractStats) {
 	statsJSON, err := json.Marshal(stats)
 	if err != nil {
 		log.Printf("warning: failed to marshal stats: %v", err)
 	} else {
-		fmt.Printf("EXTRACT_STATS:%s\n", statsJSON)
+		_, _ = fmt.Fprintf(w, "EXTRACT_STATS:%s\n", statsJSON)
 	}
-
-	return nil
+	_, _ = fmt.Fprintf(w, "INDEX_READY:%s\n", slugDir)
 }
 
 // downloadZip fetches a zip file from the given URL into a temporary file.

@@ -1,7 +1,6 @@
 package repo
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -750,7 +749,8 @@ func (r *ExtensionStore[T]) runIndexer(slug, downloadLink string) (*indexerResul
 
 // indexerOutputLimit bounds how much of the index child's stdout and stderr
 // the server keeps. The child's stderr grows with the archive (one log line
-// per unreadable directory), and its stdout markers come last.
+// per unreadable directory). Its stdout ends with INDEX_READY, so that marker
+// survives even when a long EXTRACT_STATS line is cut.
 const indexerOutputLimit = 64 << 10
 
 // runIndexerCommand runs a prepared "veloria index" command and parses its
@@ -767,9 +767,8 @@ func runIndexerCommand(cmd *exec.Cmd) (*indexerResult, error) {
 
 	// Parse INDEX_READY:<path> and EXTRACT_STATS:<json> from stdout
 	result := &indexerResult{}
-	scanner := bufio.NewScanner(bytes.NewReader(stdout.Bytes()))
-	for scanner.Scan() {
-		line := scanner.Text()
+	for b := range bytes.Lines(stdout.Bytes()) {
+		line := strings.TrimSuffix(string(b), "\n")
 		if after, ok := strings.CutPrefix(line, "INDEX_READY:"); ok {
 			result.IndexPath = after
 		} else if after, ok := strings.CutPrefix(line, "EXTRACT_STATS:"); ok {

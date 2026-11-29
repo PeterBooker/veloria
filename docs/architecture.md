@@ -30,7 +30,7 @@ veloria index --repo <type> --slug <name> --zipurl <url>
 | `--slug` | Yes | Extension slug — used as the folder name under `source/` and `index/`. Plugins and themes: 1–200 bytes of Unicode letters and digits, `-`, `_` and `%` only. Cores: a release version such as `6.8.1` |
 | `--zipurl` | Yes | URL of the ZIP file to download |
 
-This command is not meant to be run manually. The server invokes it as a subprocess for process isolation. It downloads the ZIP (with retry on 429), extracts text files into `<datadir>/<repo>/source/<slug>/`, builds a trigram index at `<datadir>/<repo>/index/<slug>/trigrams`, then gzip-compresses the source files. Outputs `INDEX_READY:<path>` and `EXTRACT_STATS:<json>` on stdout for the parent process.
+This command is not meant to be run manually. The server invokes it as a subprocess for process isolation. It downloads the ZIP (with retry on 429), extracts text files into `<datadir>/<repo>/source/<slug>/`, builds a trigram index at `<datadir>/<repo>/index/<slug>/trigrams`, then gzip-compresses the source files. Outputs `EXTRACT_STATS:<json>` and then `INDEX_READY:<path>` on stdout for the parent process; `INDEX_READY` is last so it survives the parent keeping only the tail of stdout.
 
 Exit code 2 signals a permanent download failure (400/403/404/410, a body that is not a ZIP, or a body over 1 GiB), telling the server not to retry.
 
