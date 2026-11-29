@@ -1,6 +1,9 @@
 package search
 
-import "testing"
+import (
+	"regexp/syntax"
+	"testing"
+)
 
 func TestShouldForcePrivate(t *testing.T) {
 	tests := []struct {
@@ -13,6 +16,9 @@ func TestShouldForcePrivate(t *testing.T) {
 		{"normal with spaces", "wp_query meta_key", false},
 		{"regex pattern", `\.php$`, false},
 		{"code pattern", "eval(base64_decode", false},
+		{"minified filter", `\.min\.(js|css)$`, false},
+		{"regex alternation", `\$wpdb->(query|get_results)\s*\(`, false},
+		{"regex classes", `function\s+\w+\(`, false},
 
 		// URLs — should be forced private.
 		{"http url", "https://example.com/scam", true},
@@ -36,6 +42,20 @@ func TestShouldForcePrivate(t *testing.T) {
 		{"casino spam", "casino bonus free", true},
 		{"viagra spam", "viagra online", true},
 
+		// URLs and blocked words written in regex syntax — should be forced private.
+		{"regex escaped domain", `spam-site\.ru`, true},
+		{"regex escaped www", `www\.spam-site\.ru`, true},
+		{"regex optional scheme", `https?://spam-site\.ru`, true},
+		{"regex class scheme", `http[s]://spam-site\.ru`, true},
+		{"regex class dot", `spam-site[.]ru`, true},
+		{"regex repeated www", `w{3}\.spam-site\.ru`, true},
+		{"regex class word", `v[i]agra`, true},
+		{"regex case class word", `[Vv]iagra`, true},
+		{"regex group word", `c(a)sino`, true},
+		{"regex later branch", `(foo|v[i]agra)`, true},
+		{"regex optional letter", `viag?ra`, true},
+		{"regex whitespace", `free\s+money`, true},
+
 		// Already private — function still returns true (caller handles dedup).
 		{"url still flagged", "https://scam.com", true},
 
@@ -51,5 +71,29 @@ func TestShouldForcePrivate(t *testing.T) {
 				t.Errorf("shouldForcePrivate(%q) = %v, want %v", tt.term, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestShouldForcePrivateBoundsRegexTexts(t *testing.T) {
+	terms := []string{
+		`(a|b|c|d)(e|f|g|h)(i|j|k|l)(m|n|o|p)(q|r|s|t)`,
+		`((x{10}){10}){10}`,
+		`(spam\.ru ){1000}`,
+		`(a?b?c?d?e?f?g?h?i?j?k?l?){100}`,
+	}
+	for _, term := range terms {
+		re, err := syntax.Parse(term, syntax.Perl)
+		if err != nil {
+			t.Fatalf("parse %q: %v", term, err)
+		}
+		texts := regexTexts(re)
+		if len(texts) > maxRegexTexts {
+			t.Errorf("regexTexts(%q) returned %d texts, want at most %d", term, len(texts), maxRegexTexts)
+		}
+		for _, text := range texts {
+			if len(text) > maxRegexTextLen {
+				t.Errorf("regexTexts(%q) returned a %d byte text, want at most %d", term, len(text), maxRegexTextLen)
+			}
+		}
 	}
 }
