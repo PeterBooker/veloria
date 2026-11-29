@@ -131,7 +131,7 @@ func New(deps RouterDeps) *chi.Mux {
 		r.Get("/data-sources/cores/{version}", core.ViewPage(deps.WebDeps))
 		r.Group(func(r chi.Router) {
 			if opts.RateLimitEnabled {
-				r.Use(httprate.LimitByIP(60, time.Minute))
+				r.Use(limitByClientIP(60, time.Minute))
 			}
 			r.Get("/searches", search.ListPage(deps.WebDeps))
 			r.Get("/searches/own", search.ListOwnPage(deps.WebDeps))
