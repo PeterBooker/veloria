@@ -26,7 +26,6 @@ import (
 	"veloria/internal/repo"
 	searchmodel "veloria/internal/search/model"
 	"veloria/internal/telemetry"
-	typespb "veloria/internal/types"
 	uipage "veloria/internal/ui/page"
 	"veloria/internal/ui/partial"
 	"veloria/internal/web"
@@ -148,33 +147,22 @@ func SearchExtensionsPartial(d *web.Deps) http.HandlerFunc {
 		}
 		search := strings.ToLower(r.URL.Query().Get("search"))
 
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-
-		var protoResults typespb.SearchResponse
-		if err := d.S3().DownloadResult(ctx, s.ID.String(), &protoResults); err != nil {
+		all, err := loadSummaries(r.Context(), d, s.ID.String())
+		if err != nil {
 			http.Error(w, "failed to load results", http.StatusInternalServerError)
 			return
 		}
 
-		results := searchmodel.SearchResponseFromProto(&protoResults)
-
-		// Build summaries, filtering by search term if provided.
+		// Filter by search term if provided.
 		var summaries []web.ExtensionResultSummary
-		for _, result := range results.Results {
+		for _, summary := range all {
 			if search != "" {
-				if !strings.Contains(strings.ToLower(result.Name), search) &&
-					!strings.Contains(strings.ToLower(result.Slug), search) {
+				if !strings.Contains(strings.ToLower(summary.Name), search) &&
+					!strings.Contains(strings.ToLower(summary.Slug), search) {
 					continue
 				}
 			}
-			summaries = append(summaries, web.ExtensionResultSummary{
-				Slug:           result.Slug,
-				Name:           result.Name,
-				Version:        result.Version,
-				ActiveInstalls: result.ActiveInstalls,
-				TotalMatches:   result.TotalMatches,
-			})
+			summaries = append(summaries, summary)
 		}
 
 		total := len(summaries)
@@ -234,16 +222,11 @@ func ExportCSV(d *web.Deps) http.HandlerFunc {
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-
-		var protoResults typespb.SearchResponse
-		if err := d.S3().DownloadResult(ctx, s.ID.String(), &protoResults); err != nil {
+		results, err := loadResults(r.Context(), d, s.ID.String())
+		if err != nil {
 			http.Error(w, "failed to load results", http.StatusInternalServerError)
 			return
 		}
-
-		results := searchmodel.SearchResponseFromProto(&protoResults)
 
 		w.Header().Set("Content-Type", "text/csv")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="search-%s.csv"`, s.ID))
@@ -585,16 +568,12 @@ func ExtensionResultsPage(d *web.Deps) http.HandlerFunc {
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-
-		var protoResults typespb.SearchResponse
-		if err := d.S3().DownloadResult(ctx, s.ID.String(), &protoResults); err != nil {
+		results, err := loadResults(r.Context(), d, s.ID.String())
+		if err != nil {
 			http.Error(w, "failed to load results", http.StatusInternalServerError)
 			return
 		}
 
-		results := searchmodel.SearchResponseFromProto(&protoResults)
 		var match *manager.SearchResult
 		for _, result := range results.Results {
 			if result.Slug == slug {

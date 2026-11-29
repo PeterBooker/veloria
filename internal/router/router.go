@@ -131,9 +131,14 @@ func New(deps RouterDeps) *chi.Mux {
 		r.Get("/searches", search.ListPage(deps.WebDeps))
 		r.Get("/search/{uuid}", search.ViewPage(deps.WebDeps))
 		r.Get("/search/{uuid}/context", search.ContextPage(deps.WebDeps))
-		r.Get("/search/{uuid}/extensions", search.SearchExtensionsPartial(deps.WebDeps))
-		r.Get("/search/{uuid}/extension/{slug}", search.ExtensionResultsPage(deps.WebDeps))
-		r.Get("/search/{uuid}/export", search.ExportCSV(deps.WebDeps))
+		// Each of these reads a stored result, so they share one per-address budget.
+		resultReads := chi.Router(r)
+		if opts.RateLimitEnabled {
+			resultReads = r.With(httprate.LimitByIP(60, time.Minute))
+		}
+		resultReads.Get("/search/{uuid}/extensions", search.SearchExtensionsPartial(deps.WebDeps))
+		resultReads.Get("/search/{uuid}/extension/{slug}", search.ExtensionResultsPage(deps.WebDeps))
+		resultReads.Get("/search/{uuid}/export", search.ExportCSV(deps.WebDeps))
 		if deps.OGGen != nil {
 			ogHandler := search.OGImage(deps.WebDeps, deps.OGGen)
 			if opts.RateLimitEnabled {

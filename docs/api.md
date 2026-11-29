@@ -2,7 +2,7 @@
 
 All API endpoints are under `/api/v1/`. Requests must include `Content-Type: application/json`.
 
-Rate limiting is enabled by default: 100 requests/minute for general API routes, 10 requests/minute for search. The web search form (`POST /search`) has the same 10 requests/minute limit.
+Rate limiting is enabled by default: 100 requests/minute for general API routes, 10 requests/minute for search. The web search form (`POST /search`) has the same 10 requests/minute limit. The search result partials and CSV export (`/search/{uuid}/extensions`, `/search/{uuid}/extension/{slug}` and `/search/{uuid}/export`) share a limit of 60 requests/minute.
 
 ## Response Format
 
@@ -224,9 +224,9 @@ These serve the HTML web interface:
 | GET | `/searches` | Public search list |
 | GET | `/search/{uuid}` | Search result page |
 | GET | `/search/{uuid}/context` | Search context page |
-| GET | `/search/{uuid}/extensions` | Search extensions partial (htmx) |
-| GET | `/search/{uuid}/extension/{slug}` | Extension-specific results page |
-| GET | `/search/{uuid}/export` | Export search results as CSV |
+| GET | `/search/{uuid}/extensions` | Search extensions partial (htmx, rate limited) |
+| GET | `/search/{uuid}/extension/{slug}` | Extension-specific results page (rate limited) |
+| GET | `/search/{uuid}/export` | Export search results as CSV (rate limited) |
 | GET | `/search/{uuid}/og.png` | OG image for search (rate limited) |
 | POST | `/search` | Submit search (web form, rate limited) |
 | GET | `/searches/own` | Current user's searches |
