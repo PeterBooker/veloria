@@ -86,7 +86,7 @@ func DeleteExpiredSearches(db *gorm.DB, results func() storage.ResultStorage, re
 				}
 			}
 
-			result := db.WithContext(ctx).Where("id IN ?", ids).Delete(&searchmodel.Search{})
+			result := db.WithContext(ctx).Where("id IN ? AND user_id IS NULL", ids).Delete(&searchmodel.Search{})
 			if result.Error != nil {
 				l.Error("Failed to delete expired searches", zap.Error(result.Error))
 				return result.Error

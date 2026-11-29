@@ -125,6 +125,11 @@ func TestDeleteExpiredSearches_DeletesAnonymousSearchesAndResults(t *testing.T) 
 	if len(e.deletedRows) != 1 || !slices.Equal(e.deletedRows[0], ids) {
 		t.Fatalf("deleted rows %v, want one delete of %v", e.deletedRows, ids)
 	}
+	for _, st := range e.sql.Statements() {
+		if strings.HasPrefix(st.Query, `DELETE FROM "searches"`) && !strings.Contains(st.Query, "user_id IS NULL") {
+			t.Errorf("row delete %q does not keep searches owned by a user", st.Query)
+		}
+	}
 	if !slices.Equal(e.deletedFirst[0], ids) {
 		t.Errorf("result objects deleted before the rows = %v, want %v", e.deletedFirst[0], ids)
 	}
