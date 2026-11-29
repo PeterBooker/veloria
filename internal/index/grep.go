@@ -1,10 +1,13 @@
 package index
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"regexp/syntax"
 	"slices"
+
+	cregexp "veloria/internal/codesearch/regexp"
 )
 
 const (
@@ -24,6 +27,10 @@ var (
 
 	// ErrFileFilterTooLong is returned for a file filter over MaxFileFilterLen.
 	ErrFileFilterTooLong = fmt.Errorf("file filter is longer than %d bytes", MaxFileFilterLen)
+
+	// ErrPatternTooComplex is returned for a search term whose compiled
+	// matcher would be too large to build and run.
+	ErrPatternTooComplex = errors.New("search term is too complex: use smaller repetition counts or narrower character classes")
 )
 
 // ValidateFileFilter checks a file-name filter (file_match or
@@ -51,6 +58,9 @@ func getRegexpPattern(pat string, ignoreCase bool) string {
 // ValidatePattern checks whether pat is a valid regular expression
 // and rejects patterns with empty capture groups like exec() which
 // are almost always user mistakes (meant as literal parentheses).
+// It also rejects a pattern that CompileSearch would refuse as too complex,
+// with or without ignore-case, so the request fails before it takes a
+// search slot.
 func ValidatePattern(pat string) error {
 	re, err := syntax.Parse("(?m)"+pat, syntax.Perl)
 	if err != nil {
@@ -59,7 +69,22 @@ func ValidatePattern(pat string) error {
 	if hasEmptyCapture(re) {
 		return fmt.Errorf("use \\( and \\) for literal parentheses")
 	}
+	for _, ignoreCase := range []bool{false, true} {
+		if _, err := compileProgram(getRegexpPattern(pat, ignoreCase)); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// compileProgram compiles the codesearch matcher for a full pattern, as
+// built by getRegexpPattern.
+func compileProgram(fullPat string) (*cregexp.Regexp, error) {
+	re, err := cregexp.Compile(fullPat)
+	if errors.Is(err, cregexp.ErrProgramTooLarge) {
+		return nil, ErrPatternTooComplex
+	}
+	return re, err
 }
 
 // hasEmptyCapture walks the syntax tree and returns true if any

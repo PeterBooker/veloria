@@ -374,6 +374,24 @@ func TestSearch_EngineContextHasDeadline(t *testing.T) {
 	}
 }
 
+// A term too complex to compile is refused before it takes a search slot or
+// reaches the engine.
+func TestSearch_RejectsTooComplexTerm(t *testing.T) {
+	var called atomic.Bool
+	svc := newTestService(t, t.TempDir(), func(context.Context, string, *index.SearchOptions, func(int, int)) ([]*repo.SearchResult, int, error) {
+		called.Store(true)
+		return nil, 0, nil
+	})
+
+	_, _, err := svc.Search(context.Background(), SearchParams{Query: strings.Repeat(`\pL{1000}`, 28), Repo: "plugins"})
+	if !errors.Is(err, index.ErrPatternTooComplex) {
+		t.Fatalf("got error %v, want index.ErrPatternTooComplex", err)
+	}
+	if called.Load() {
+		t.Fatal("the engine was called for a term that should have been refused")
+	}
+}
+
 func TestSearch_PanicReleasesSlot(t *testing.T) {
 	var panicking atomic.Bool
 	panicking.Store(true)

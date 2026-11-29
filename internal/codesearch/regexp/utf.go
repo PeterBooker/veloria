@@ -21,6 +21,9 @@ const (
 func toByteProg(prog *syntax.Prog) error {
 	var b runeBuilder
 	for pc := range prog.Inst {
+		if len(prog.Inst) > maxProgInsts {
+			return ErrProgramTooLarge
+		}
 		i := &prog.Inst[pc]
 		switch i.Op {
 		case syntax.InstRune, syntax.InstRune1:
@@ -65,6 +68,9 @@ func toByteProg(prog *syntax.Prog) error {
 			b.init(prog, uint32(pc), i.Out)
 			b.addRange(0, unicode.MaxRune, false)
 		}
+	}
+	if len(prog.Inst) > maxProgInsts {
+		return ErrProgramTooLarge
 	}
 	return nil
 }

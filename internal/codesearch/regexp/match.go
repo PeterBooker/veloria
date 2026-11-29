@@ -150,7 +150,7 @@ func init() {
 }
 
 // init initializes the matcher.
-func (m *matcher) init(prog *syntax.Prog) error {
+func (m *matcher) init(prog *syntax.Prog) {
 	m.prog = prog
 	m.dstate = make(map[string]*dstate)
 
@@ -165,8 +165,6 @@ func (m *matcher) init(prog *syntax.Prog) error {
 	m.addq(&m.z1.q, uint32(prog.Start), syntax.EmptyBeginLine)
 	m.z1.flag = flagBOL
 	m.startLine = m.cache(&m.z1)
-
-	return nil
 }
 
 // stepEmpty steps runq to nextq expanding according to flag.
@@ -233,6 +231,16 @@ const endText = -1
 
 // computeNext computes the next DFA state if we're in d reading c (an input byte or endText).
 func (m *matcher) computeNext(d *dstate, c int) *dstate {
+	next, match := m.step(d, c)
+	if match {
+		return &dmatch
+	}
+	return m.cache(next)
+}
+
+// step computes the NFA state that follows d on c, without caching it, and
+// reports whether a match ends immediately before c.
+func (m *matcher) step(d *dstate, c int) (next *nstate, match bool) {
 	this, next := &m.z1, &m.z2
 	this.dec(d.enc)
 
@@ -282,10 +290,7 @@ func (m *matcher) computeNext(d *dstate, c int) *dstate {
 	}
 
 	// re-add start, process rune + expand according to flags.
-	if m.stepByte(&this.q, &next.q, c, flag) {
-		return &dmatch
-	}
-	return m.cache(next)
+	return next, m.stepByte(&this.q, &next.q, c, flag)
 }
 
 func (m *matcher) cache(z *nstate) *dstate {
@@ -298,8 +303,12 @@ func (m *matcher) cache(z *nstate) *dstate {
 	d = &dstate{enc: enc}
 	m.dstate[enc] = d
 	m.cacheBytes += dstateBytes + len(enc)
-	d.matchNL = m.computeNext(d, '\n') == &dmatch
-	d.matchEOT = m.computeNext(d, endText) == &dmatch
+	// The states after '\n' and endText are never entered (match restarts
+	// at startLine after '\n'), so only whether they match is kept. Caching
+	// them would build a state for every '\n' the expression can consume,
+	// each holding the threads of all the earlier ones.
+	_, d.matchNL = m.step(d, '\n')
+	_, d.matchEOT = m.step(d, endText)
 	return d
 }
 

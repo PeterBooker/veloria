@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"fmt"
 	"github.com/klauspost/compress/gzip"
 	"io"
 	"math"
@@ -66,11 +65,11 @@ type SearchOptions struct {
 // to avoid redundant regex compilation.
 //
 // The codesearch DFA regexp (cregexp.Regexp) is NOT safe for concurrent use, so each
-// SearchCompiled call compiles a fresh instance. The trigram query, standard regexps,
-// and options are all safe to share.
+// SearchCompiled call matches with its own clone of re. The trigram query, standard
+// regexps, and options are all safe to share.
 type CompiledSearch struct {
 	query          *cindex.Query // pre-computed trigram query, safe for concurrent reads
-	pattern        string
+	re             *cregexp.Regexp
 	fre            *regexp.Regexp
 	excludeFre     *regexp.Regexp
 	contentRe      *regexp.Regexp // standard regexp for finding match positions within lines
@@ -102,7 +101,7 @@ func CompileSearch(pat string, opt *SearchOptions) (*CompiledSearch, error) {
 
 	fullPat := getRegexpPattern(patForRe, opt.IgnoreCase)
 
-	cre, err := cregexp.Compile(fullPat)
+	cre, err := compileProgram(fullPat)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +113,7 @@ func CompileSearch(pat string, opt *SearchOptions) (*CompiledSearch, error) {
 
 	cs := &CompiledSearch{
 		query:          cindex.RegexpQuery(cre.Syntax),
-		pattern:        fullPat,
+		re:             cre,
 		contentRe:      contentRe,
 		maxResults:     opt.MaxResults,
 		linesOfContext: int(min(opt.LinesOfContext, uint(math.MaxInt))), // #nosec G115 -- clamped to MaxInt
@@ -182,13 +181,6 @@ func (i *Index) Search(ctx context.Context, pat string, opt *SearchOptions) (*Se
 func (i *Index) SearchCompiled(ctx context.Context, cs *CompiledSearch) (*SearchResponse, error) {
 	startedAt := time.Now()
 
-	// Compile a fresh DFA regexp for this call. The codesearch DFA regexp is
-	// NOT safe for concurrent use, so each search gets its own instance.
-	re, err := cregexp.Compile(cs.pattern)
-	if err != nil {
-		return nil, fmt.Errorf("compiling search regexp: %w", err)
-	}
-
 	// Borrow a read buffer from the pool. Reused across all files in this
 	// search to avoid allocating a new []byte for every source file opened.
 	readBuf := grepBufPool.Get().(*bytes.Buffer)
@@ -207,6 +199,7 @@ func (i *Index) SearchCompiled(ctx context.Context, cs *CompiledSearch) (*Search
 		return nil, nil
 	}
 
+	re := cs.re.Clone()
 	files := idx.PostingQuery(cs.query)
 
 	var (

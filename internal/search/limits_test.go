@@ -204,6 +204,11 @@ func TestSubmitSearch_RejectsOversizedInput(t *testing.T) {
 			form: url.Values{"term": {"wp_remote_get"}, "repo": {"plugins"}, "filetype": {strings.Repeat("a", index.MaxFileFilterLen)}},
 			want: "Invalid file type",
 		},
+		{
+			name: "term too complex to compile",
+			form: url.Values{"term": {strings.Repeat(`\pL{1000}`, 28)}, "repo": {"plugins"}},
+			want: "search term is too complex",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -241,6 +246,7 @@ func TestCreateSearchV1_RejectsInvalidInput(t *testing.T) {
 		{"heavy file_match", SearchRequest{Term: "x", Repo: "plugins", FileMatch: heavy}, "invalid file_match: file filter is longer than 255 bytes"},
 		{"file_match that does not compile", SearchRequest{Term: "x", Repo: "plugins", FileMatch: `\.(php`}, "invalid file_match: "},
 		{"exclude_file_match that does not compile", SearchRequest{Term: "x", Repo: "plugins", ExcludeFileMatch: `[`}, "invalid exclude_file_match: "},
+		{"term too complex to compile", SearchRequest{Term: strings.Repeat(`\pL{1000}`, 28), Repo: "plugins"}, "invalid regex pattern: search term is too complex"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
