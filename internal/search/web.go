@@ -3,11 +3,13 @@ package search
 import (
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -637,7 +639,7 @@ func ContextPage(d *web.Deps) http.HandlerFunc {
 		}
 
 		lineNumber, err := strconv.Atoi(lineStr)
-		if err != nil || lineNumber <= 0 {
+		if err != nil || lineNumber <= 0 || lineNumber > web.MaxContextLine {
 			data.Error = "Invalid line number."
 			renderSearchContext(d, w, r, data)
 			return
@@ -656,14 +658,27 @@ func ContextPage(d *web.Deps) http.HandlerFunc {
 			return
 		}
 
-		fullPath, err := web.SafeJoin(sourceDir, filename)
+		// Result filenames start with the slug; reads stay inside that slug's
+		// own directory so sibling staging and old trees are never served.
+		rel, ok := strings.CutPrefix(filename, slug+"/")
+		if !ok {
+			data.Error = "Invalid file path."
+			renderSearchContext(d, w, r, data)
+			return
+		}
+		fullPath, err := web.SafeJoin(filepath.Join(sourceDir, slug), rel)
 		if err != nil {
 			data.Error = "Invalid file path."
 			renderSearchContext(d, w, r, data)
 			return
 		}
 
-		lines, err := web.ReadContextLines(fullPath, lineNumber, 4)
+		lines, err := web.ReadContextLines(r.Context(), fullPath, lineNumber, 4)
+		if errors.Is(err, web.ErrContextTooLarge) {
+			data.Error = "This line is too far into the file to show context."
+			renderSearchContext(d, w, r, data)
+			return
+		}
 		if err != nil {
 			data.Error = "Unable to load file context."
 			renderSearchContext(d, w, r, data)

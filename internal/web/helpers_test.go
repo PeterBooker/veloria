@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"html"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -93,4 +96,32 @@ func TestSafeDownloadLink_RenderedAnchor(t *testing.T) {
 			})
 		}
 	}
+}
+
+func writeContextFile(t *testing.T, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "file.txt")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return path
+}
+
+func TestReadContextLines_FileAtByteBudget(t *testing.T) {
+	data := bytes.Repeat([]byte(strings.Repeat("a", 1023)+"\n"), maxContextBytes/1024)
+	require.Len(t, data, maxContextBytes)
+
+	lines, err := ReadContextLines(context.Background(), writeContextFile(t, data), 8192, 2)
+	require.NoError(t, err)
+	require.Len(t, lines, 3)
+	assert.Equal(t, 8192, lines[2].Number)
+	assert.True(t, lines[2].IsMatch)
+
+	_, err = ReadContextLines(context.Background(), writeContextFile(t, append(data, 'b')), 8192, 2)
+	assert.ErrorIs(t, err, ErrContextTooLarge)
+}
+
+func TestReadContextLines_HonoursCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := ReadContextLines(ctx, writeContextFile(t, []byte("one\ntwo\n")), 1, 1)
+	assert.ErrorIs(t, err, context.Canceled)
 }

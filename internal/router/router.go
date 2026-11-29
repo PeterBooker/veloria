@@ -130,7 +130,12 @@ func New(deps RouterDeps) *chi.Mux {
 		r.Get("/data-sources/cores/{version}", core.ViewPage(deps.WebDeps))
 		r.Get("/searches", search.ListPage(deps.WebDeps))
 		r.Get("/search/{uuid}", search.ViewPage(deps.WebDeps))
-		r.Get("/search/{uuid}/context", search.ContextPage(deps.WebDeps))
+		contextHandler := search.ContextPage(deps.WebDeps)
+		if opts.RateLimitEnabled {
+			r.With(httprate.LimitByIP(60, time.Minute)).Get("/search/{uuid}/context", contextHandler)
+		} else {
+			r.Get("/search/{uuid}/context", contextHandler)
+		}
 		r.Get("/search/{uuid}/extensions", search.SearchExtensionsPartial(deps.WebDeps))
 		r.Get("/search/{uuid}/extension/{slug}", search.ExtensionResultsPage(deps.WebDeps))
 		r.Get("/search/{uuid}/export", search.ExportCSV(deps.WebDeps))
