@@ -175,11 +175,15 @@ type contextReader struct {
 	ctx       context.Context
 	r         io.Reader
 	remaining int64
+	exceeded  bool
 }
 
 func (c *contextReader) Read(p []byte) (int, error) {
 	if err := c.ctx.Err(); err != nil {
 		return 0, err
+	}
+	if c.exceeded {
+		return 0, ErrContextTooLarge
 	}
 	// Reading one byte past the budget tells a file that ends exactly at the
 	// budget apart from one that goes on.
@@ -187,10 +191,13 @@ func (c *contextReader) Read(p []byte) (int, error) {
 		p = p[:c.remaining+1]
 	}
 	n, err := c.r.Read(p)
-	c.remaining -= int64(n)
-	if c.remaining < 0 {
-		return 0, ErrContextTooLarge
+	if int64(n) > c.remaining {
+		n = int(c.remaining)
+		c.remaining = 0
+		c.exceeded = true
+		return n, ErrContextTooLarge
 	}
+	c.remaining -= int64(n)
 	return n, err
 }
 
@@ -231,21 +238,30 @@ func ReadContextLines(ctx context.Context, path string, lineNumber int, radius i
 	start := max(lineNumber-radius, 1)
 	end := lineNumber + radius
 
-	scanner := bufio.NewScanner(&contextReader{ctx: ctx, r: r, remaining: maxContextBytes})
+	cr := &contextReader{ctx: ctx, r: r, remaining: maxContextBytes}
+	scanner := bufio.NewScanner(cr)
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		// The bytes left when the budget runs out end mid-line; showing them
+		// would present a truncated line as the file's content.
+		if atEOF && cr.exceeded && bytes.IndexByte(data, '\n') < 0 {
+			return 0, nil, ErrContextTooLarge
+		}
+		return bufio.ScanLines(data, atEOF)
+	})
 	current := 0
 	for scanner.Scan() {
 		current++
 		if current < start {
 			continue
 		}
-		if current > end {
-			break
-		}
 		lines = append(lines, SearchContextLine{
 			Number:  current,
 			Text:    scanner.Text(),
 			IsMatch: current == lineNumber,
 		})
+		if current == end {
+			return lines, nil
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
