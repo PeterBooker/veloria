@@ -128,12 +128,13 @@ func New(deps RouterDeps) *chi.Mux {
 		r.Get("/data-sources/plugins/{slug}", plugin.ViewPage(deps.WebDeps))
 		r.Get("/data-sources/themes/{slug}", theme.ViewPage(deps.WebDeps))
 		r.Get("/data-sources/cores/{version}", core.ViewPage(deps.WebDeps))
-		listSearches := search.ListPage(deps.WebDeps)
-		if opts.RateLimitEnabled {
-			r.With(httprate.LimitByIP(60, time.Minute)).Get("/searches", listSearches)
-		} else {
-			r.Get("/searches", listSearches)
-		}
+		r.Group(func(r chi.Router) {
+			if opts.RateLimitEnabled {
+				r.Use(httprate.LimitByIP(60, time.Minute))
+			}
+			r.Get("/searches", search.ListPage(deps.WebDeps))
+			r.Get("/searches/own", search.ListOwnPage(deps.WebDeps))
+		})
 		r.Get("/search/{uuid}", search.ViewPage(deps.WebDeps))
 		r.Get("/search/{uuid}/context", search.ContextPage(deps.WebDeps))
 		r.Get("/search/{uuid}/extensions", search.SearchExtensionsPartial(deps.WebDeps))
@@ -154,7 +155,6 @@ func New(deps RouterDeps) *chi.Mux {
 		} else {
 			r.Post("/search", submitSearch)
 		}
-		r.Get("/searches/own", search.ListOwnPage(deps.WebDeps))
 		r.Get("/my-searches", search.MyListRedirect())
 
 		// Report a search (requires login - dynamically checked)

@@ -7,7 +7,10 @@ import (
 	"testing"
 )
 
-var publicSearchesIndex = regexp.MustCompile(`(?is)CREATE INDEX[^;]*\bON searches\s*\(\s*created_at DESC\b[^;]*\bWHERE private = false\b`)
+var (
+	publicSearchesIndex = regexp.MustCompile(`(?is)CREATE INDEX[^;]*\bON searches\s*\(\s*created_at DESC\b[^;]*\bWHERE private = false\b`)
+	userSearchesIndex   = regexp.MustCompile(`(?is)CREATE INDEX[^;]*\bON searches\s*\(\s*user_id\s*,\s*created_at DESC\s*\)`)
+)
 
 func readMigrations(t *testing.T) map[string]string {
 	t.Helper()
@@ -36,6 +39,16 @@ func TestPublicSearchesListingIsIndexed(t *testing.T) {
 		}
 	}
 	t.Fatal("no migration creates an index on searches (created_at DESC) WHERE private = false")
+}
+
+// The own-searches list filters on user_id and orders by created_at DESC.
+func TestOwnSearchesListingIsIndexed(t *testing.T) {
+	for _, body := range readMigrations(t) {
+		if userSearchesIndex.MatchString(body) {
+			return
+		}
+	}
+	t.Fatal("no migration creates an index on searches (user_id, created_at DESC)")
 }
 
 // Postgres refuses CREATE INDEX CONCURRENTLY inside a transaction block.
