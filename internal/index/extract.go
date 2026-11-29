@@ -169,7 +169,7 @@ func unzipWithFilterAndStats(src, dest string, filter func(*zip.File) bool, topN
 		}
 
 		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(fpath, f.Mode()); err != nil {
+			if err := os.MkdirAll(fpath, 0o750); err != nil {
 				return nil, err
 			}
 			continue
@@ -235,7 +235,7 @@ func extractFileWithSize(f *zip.File, fpath string, limit int64) (written int64,
 		}
 	}()
 
-	outFile, err := os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode()) // #nosec G304 -- path validated by caller
+	outFile, err := os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- path validated by caller
 	if err != nil {
 		return 0, err
 	}
