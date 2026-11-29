@@ -87,7 +87,7 @@ func NewS3Client(c *config.Config, l *zap.Logger) (*S3Client, error) {
 	}
 	s3c.zstdDecPool = sync.Pool{
 		New: func() any {
-			r, _ := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(uint64(s3c.maxDecodedBytes)))
+			r, _ := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(decoderMemoryLimit(s3c.maxDecodedBytes)))
 			return r
 		},
 	}
@@ -302,6 +302,13 @@ func (s *S3Client) readGzipObject(ctx context.Context, key string) (data []byte,
 		return nil, ErrResultTooLarge
 	}
 	return data, nil
+}
+
+func decoderMemoryLimit(n int64) uint64 {
+	if n <= 0 {
+		return 1
+	}
+	return uint64(n)
 }
 
 // readLimited reads a whole object, refusing one larger than maxObjectBytes
