@@ -35,11 +35,19 @@ type stubIdP struct {
 	mu        sync.Mutex
 	grants    map[string]string // unused authorization code -> provider account ID
 	tokens    map[string]string // access token -> provider account ID
+	profiles  map[string]string // provider account ID -> profile body, replacing the default
 	exchanges []string          // codes presented to the token endpoint
 }
 
 func newStubIdP() *stubIdP {
-	return &stubIdP{grants: make(map[string]string), tokens: make(map[string]string)}
+	return &stubIdP{grants: make(map[string]string), tokens: make(map[string]string), profiles: make(map[string]string)}
+}
+
+// profile sets the body the profile endpoint returns for a provider account.
+func (s *stubIdP) profile(account, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.profiles[account] = body
 }
 
 // grant issues a single-use authorization code for a provider account.
@@ -87,6 +95,9 @@ func (s *stubIdP) RoundTrip(req *http.Request) (*http.Response, error) {
 		if !ok {
 			return jsonResponse(req, http.StatusUnauthorized, `{}`), nil
 		}
+		if body, ok := s.profiles[account]; ok {
+			return jsonResponse(req, http.StatusOK, body), nil
+		}
 		return jsonResponse(req, http.StatusOK,
 			fmt.Sprintf(`{"account_id":%q,"email":%q,"name":%q}`, account, account+"@example.test", account)), nil
 	}
@@ -114,6 +125,7 @@ type authFixture struct {
 	t       *testing.T
 	store   *memSessionStore
 	idp     *stubIdP
+	auth    *Handler
 	handler http.Handler
 }
 
@@ -150,7 +162,7 @@ func newAuthFixture(t *testing.T) *authFixture {
 		r.Get("/{provider}/callback", h.Callback)
 	})
 
-	return &authFixture{t: t, store: store, idp: idp, handler: r}
+	return &authFixture{t: t, store: store, idp: idp, auth: h, handler: r}
 }
 
 // browser is one cookie jar that sends requests straight to the handler.
@@ -191,9 +203,9 @@ func (b *browser) setCookie(name, value string) {
 	b.jar.SetCookies(b.origin, []*http.Cookie{{Name: name, Value: value, Path: "/", Secure: true, HttpOnly: true}})
 }
 
-// signIn runs the ordinary flow: begin, then the callback carrying the state
-// the server put in the provider URL.
-func (b *browser) signIn(code string) {
+// complete runs the ordinary flow, begin and then the callback carrying the
+// state the server put in the provider URL, and returns the callback response.
+func (b *browser) complete(code string) *http.Response {
 	t := b.f.t
 	t.Helper()
 
@@ -204,7 +216,14 @@ func (b *browser) signIn(code string) {
 
 	res = b.get("/auth/atlassian/callback?" + url.Values{"code": {code}, "state": {state}}.Encode())
 	require.Equal(t, http.StatusSeeOther, res.StatusCode)
-	require.Equal(t, "/", res.Header.Get("Location"))
+	return res
+}
+
+// signIn runs the ordinary flow and requires it to succeed.
+func (b *browser) signIn(code string) {
+	b.f.t.Helper()
+	res := b.complete(code)
+	require.Equal(b.f.t, "/", res.Header.Get("Location"))
 }
 
 func providerURL(t *testing.T, res *http.Response) *url.URL {

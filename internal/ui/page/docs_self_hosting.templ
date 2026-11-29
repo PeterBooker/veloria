@@ -21,7 +21,7 @@ CGO_ENABLED=0 go build -trimpath -o veloria ./cmd/veloria`)
 	<!-- Configure -->
 	<div class="mb-6">
 		<h3 class="text-xl font-semibold text-warn mb-3">3. Configure</h3>
-		<p class="text-sm text-text-dim leading-relaxed mb-3">Create a <code class="text-accent-text font-mono text-xs">.env</code> file alongside the binary. All configuration is via environment variables:</p>
+		<p class="text-sm text-text-dim leading-relaxed mb-3">Create a <code class="text-accent-text font-mono text-xs">.env</code> file alongside the binary. All configuration is via environment variables. Use the database and S3 credentials generated in step 1, and generate the session secret with <code class="text-accent-text font-mono text-xs">openssl rand -hex 32</code>:</p>
 		<div class="docs-code mb-3">
 			<code>
 				@templ.Raw(`ENV=production
@@ -29,21 +29,23 @@ PORT=9071
 DATA_DIR=/etc/veloria/data
 
 # Database
-DB_HOST=localhost
+# TLS is off only because PostgreSQL listens on 127.0.0.1 (step 1).
+# Use DB_SSLMODE=verify-full for a database on another host.
+DB_HOST=127.0.0.1
 DB_PORT=5432
 DB_DATABASE=veloria
 DB_USERNAME=veloria
-DB_PASSWORD=veloria
+DB_PASSWORD=&lt;DB_PASSWORD from step 1&gt;
 DB_SSLMODE=disable
 
 # S3 / MinIO
-S3_ENDPOINT=localhost:9000
+S3_ENDPOINT=127.0.0.1:9000
 S3_BUCKET=veloria-searches
-S3_ACCESS_KEY=minioadmin
-S3_SECRET_KEY=minioadmin
+S3_ACCESS_KEY=&lt;S3_ACCESS_KEY from step 1&gt;
+S3_SECRET_KEY=&lt;S3_SECRET_KEY from step 1&gt;
 
-# Session encryption (generate a random string)
-SESSION_SECRET=change-me-to-a-random-secret
+# Session encryption
+SESSION_SECRET=&lt;output of openssl rand -hex 32&gt;
 
 # Indexing
 INDEXER_CONCURRENCY=2

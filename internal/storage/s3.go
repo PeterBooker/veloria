@@ -19,6 +19,19 @@ import (
 	"veloria/internal/config"
 )
 
+// Result objects are written only by this server, so these limits sit well
+// above the largest result the engine can produce (100,000 matches with five
+// context lines on each side decode to about 280 MB). They stop a corrupt or
+// foreign object from exhausting memory.
+const (
+	maxResultObjectBytes  = 128 << 20
+	maxResultDecodedBytes = 512 << 20
+	maxConcurrentDecodes  = 4
+)
+
+// ErrResultTooLarge is returned when a stored result exceeds the size limits.
+var ErrResultTooLarge = errors.New("search result exceeds size limit")
+
 // S3Client handles object storage operations for search results.
 type S3Client struct {
 	client       *minio.Client
@@ -27,6 +40,10 @@ type S3Client struct {
 	ensureBucket bool
 	zstdEncPool  sync.Pool
 	zstdDecPool  sync.Pool
+
+	decodeSlots     chan struct{}
+	maxObjectBytes  int64
+	maxDecodedBytes int64
 }
 
 // NewS3Client creates a new S3 client from configuration.
@@ -54,10 +71,13 @@ func NewS3Client(c *config.Config, l *zap.Logger) (*S3Client, error) {
 	dec.Close()
 
 	s3c := &S3Client{
-		client:       client,
-		bucket:       c.S3Bucket,
-		l:            l,
-		ensureBucket: c.S3EnsureBucket,
+		client:          client,
+		bucket:          c.S3Bucket,
+		l:               l,
+		ensureBucket:    c.S3EnsureBucket,
+		decodeSlots:     make(chan struct{}, maxConcurrentDecodes),
+		maxObjectBytes:  maxResultObjectBytes,
+		maxDecodedBytes: maxResultDecodedBytes,
 	}
 	s3c.zstdEncPool = sync.Pool{
 		New: func() any {
@@ -67,7 +87,7 @@ func NewS3Client(c *config.Config, l *zap.Logger) (*S3Client, error) {
 	}
 	s3c.zstdDecPool = sync.Pool{
 		New: func() any {
-			r, _ := zstd.NewReader(nil)
+			r, _ := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(decoderMemoryLimit(s3c.maxDecodedBytes)))
 			return r
 		},
 	}
@@ -145,6 +165,13 @@ func (s *S3Client) DownloadResult(ctx context.Context, searchID string, result p
 		return errors.New("result is nil")
 	}
 
+	select {
+	case s.decodeSlots <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-s.decodeSlots }()
+
 	key := s.GetObjectKey(searchID)
 	data, err := s.readZstdObject(ctx, key)
 	if err != nil {
@@ -220,11 +247,7 @@ func (s *S3Client) readZstdObject(ctx context.Context, key string) (data []byte,
 		}
 	}()
 
-	if _, err := obj.Stat(); err != nil {
-		return nil, err
-	}
-
-	compressedData, err := io.ReadAll(obj)
+	compressedData, err := s.readLimited(obj)
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +255,9 @@ func (s *S3Client) readZstdObject(ctx context.Context, key string) (data []byte,
 	dec := s.zstdDecPool.Get().(*zstd.Decoder)
 	data, err = dec.DecodeAll(compressedData, nil)
 	s.zstdDecPool.Put(dec)
+	if errors.Is(err, zstd.ErrDecoderSizeExceeded) || errors.Is(err, zstd.ErrWindowSizeExceeded) {
+		return nil, ErrResultTooLarge
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -250,8 +276,12 @@ func (s *S3Client) readGzipObject(ctx context.Context, key string) (data []byte,
 		}
 	}()
 
-	if _, err := obj.Stat(); err != nil {
+	st, err := obj.Stat()
+	if err != nil {
 		return nil, err
+	}
+	if st.Size > s.maxObjectBytes {
+		return nil, ErrResultTooLarge
 	}
 
 	gzReader, err := gzip.NewReader(obj)
@@ -264,8 +294,41 @@ func (s *S3Client) readGzipObject(ctx context.Context, key string) (data []byte,
 		}
 	}()
 
-	data, err = io.ReadAll(gzReader)
-	return data, err
+	data, err = io.ReadAll(io.LimitReader(gzReader, s.maxDecodedBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > s.maxDecodedBytes {
+		return nil, ErrResultTooLarge
+	}
+	return data, nil
+}
+
+func decoderMemoryLimit(n int64) uint64 {
+	if n <= 0 {
+		return 1
+	}
+	return uint64(n)
+}
+
+// readLimited reads a whole object, refusing one larger than maxObjectBytes
+// before reading its body.
+func (s *S3Client) readLimited(obj *minio.Object) ([]byte, error) {
+	st, err := obj.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if st.Size > s.maxObjectBytes {
+		return nil, ErrResultTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(obj, s.maxObjectBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > s.maxObjectBytes {
+		return nil, ErrResultTooLarge
+	}
+	return data, nil
 }
 
 func (s *S3Client) downloadLegacyProtoGzipResult(ctx context.Context, searchID string, result proto.Message) error {
