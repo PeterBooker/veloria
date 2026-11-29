@@ -32,9 +32,9 @@ func buildTestIndex(t *testing.T, n int) (*Index, string) {
 	}
 	IndexDirToFile(sourceDir, filepath.Join(indexDir, "trigrams"), "")
 
-	idx := Open(indexDir)
-	if idx == nil {
-		t.Fatal("failed to open built index")
+	idx, err := Open(indexDir)
+	if err != nil {
+		t.Fatalf("failed to open built index: %v", err)
 	}
 	t.Cleanup(idx.Close)
 	return idx, sourceDir
@@ -263,5 +263,106 @@ func TestSearchCompiledSharedConcurrently(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Fatal(err)
+	}
+}
+
+// countMappings returns how many regions of /proc/self/maps and descriptors in
+// /proc/self/fd refer to path.
+func countMappings(t *testing.T, path string) (maps, fds int) {
+	t.Helper()
+	b, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		t.Skipf("no /proc/self/maps: %v", err)
+	}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if strings.Contains(line, path) {
+			maps++
+		}
+	}
+	ents, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if l, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name())); err == nil && l == path {
+			fds++
+		}
+	}
+	return maps, fds
+}
+
+func TestCloseUnmapsIndex(t *testing.T) {
+	idx, _ := buildTestIndex(t, 3)
+	trigrams := filepath.Join(idx.Dir(), "trigrams")
+
+	// IndexDirToFile can leave its own descriptor of the file open, so only
+	// the one the index adds is counted.
+	maps, fdsOpen := countMappings(t, trigrams)
+	if maps != 1 {
+		t.Fatalf("open index: %d mappings of %s, want 1", maps, trigrams)
+	}
+
+	idx.Close()
+
+	if maps, fds := countMappings(t, trigrams); maps != 0 || fds != fdsOpen-1 {
+		t.Fatalf("closed index: %d mappings and %d of %d fds of %s still held, want no mapping and one fd fewer", maps, fds, fdsOpen, trigrams)
+	}
+}
+
+// closeOnFirstCheck closes idx the first time the scan checks its context and
+// records what is still mapped at that moment.
+type closeOnFirstCheck struct {
+	context.Context
+	t        *testing.T
+	idx      *Index
+	trigrams string
+	closed   bool
+	maps     int
+}
+
+func (c *closeOnFirstCheck) Err() error {
+	if !c.closed {
+		c.closed = true
+		c.idx.Close()
+		c.maps, _ = countMappings(c.t, c.trigrams)
+	}
+	return nil
+}
+
+// A search that is already scanning when the index is closed keeps the
+// mapping until it finishes, and the last one out releases it.
+func TestCloseDuringSearchReleasesAfterScan(t *testing.T) {
+	const files = 5
+	idx, _ := buildTestIndex(t, files)
+	trigrams := filepath.Join(idx.Dir(), "trigrams")
+
+	cs, err := CompileSearch("needle", &SearchOptions{LiteralSearch: true, MaxResults: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, fdsOpen := countMappings(t, trigrams)
+	ctx := &closeOnFirstCheck{Context: context.Background(), t: t, idx: idx, trigrams: trigrams}
+	resp, err := idx.SearchCompiled(ctx, cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ctx.closed {
+		t.Fatal("the scan never checked its context")
+	}
+	if ctx.maps != 1 {
+		t.Fatalf("index unmapped while a search was still scanning it (%d mappings)", ctx.maps)
+	}
+	if resp == nil || resp.FilesWithMatch != files {
+		t.Fatalf("in-flight search did not finish its scan: %+v", resp)
+	}
+
+	if maps, fds := countMappings(t, trigrams); maps != 0 || fds != fdsOpen-1 {
+		t.Fatalf("after the last search: %d mappings and %d of %d fds of %s still held, want no mapping and one fd fewer", maps, fds, fdsOpen, trigrams)
+	}
+
+	resp, err = idx.SearchCompiled(context.Background(), cs)
+	if err != nil || resp != nil {
+		t.Fatalf("search of a closed index: got %+v, %v; want nil, nil", resp, err)
 	}
 }

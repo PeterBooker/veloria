@@ -6,12 +6,14 @@ import (
 	"context"
 	"github.com/klauspost/compress/gzip"
 	"io"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cindex "veloria/internal/codesearch/index"
@@ -39,6 +41,9 @@ const (
 type Index struct {
 	dir string
 	idx *cindex.Index
+	// refs counts the owner's reference, dropped by Close, plus one per
+	// in-flight search. The mapping is released when it reaches zero.
+	refs atomic.Int64
 
 	sync.RWMutex
 }
@@ -186,18 +191,11 @@ func (i *Index) SearchCompiled(ctx context.Context, cs *CompiledSearch) (*Search
 	readBuf := grepBufPool.Get().(*bytes.Buffer)
 	defer grepBufPool.Put(readBuf)
 
-	// Read the index pointer under lock, then release immediately.
-	// The cindex.Index is safe to use after unlock: Close() only nils this
-	// pointer (under write lock) and the old cindex.Index stays alive via our
-	// local reference until GC. The 5-second delay in closeOldIndex ensures
-	// we finish before the mmap is released.
-	i.RLock()
-	idx := i.idx
-	i.RUnlock()
-
+	idx := i.acquire()
 	if idx == nil {
 		return nil, nil
 	}
+	defer i.release(idx)
 
 	re := cs.re.Clone()
 	files := idx.PostingQuery(cs.query)
@@ -586,11 +584,35 @@ func (i *Index) Dir() string {
 	return i.dir
 }
 
-// Close releases the resources held by this index.
-// It nils out the internal pointer to allow garbage collection to release
-// the mmap'd memory. Callers must not use the index after calling Close.
+// acquire returns the mapped index with a reference that keeps it mapped
+// until release, or nil once the index is closed.
+func (i *Index) acquire() *cindex.Index {
+	i.RLock()
+	defer i.RUnlock()
+	if i.idx != nil {
+		i.refs.Add(1)
+	}
+	return i.idx
+}
+
+func (i *Index) release(idx *cindex.Index) {
+	if i.refs.Add(-1) == 0 {
+		if err := idx.Close(); err != nil {
+			log.Printf("closing index at %s: %v", i.dir, err)
+		}
+	}
+}
+
+// Close releases the resources held by this index: the mapping and file are
+// released as soon as no search is still reading them. New searches return
+// no results. Callers must not use the index after calling Close.
 func (i *Index) Close() {
 	i.Lock()
-	defer i.Unlock()
+	idx := i.idx
 	i.idx = nil
+	i.Unlock()
+
+	if idx != nil {
+		i.release(idx)
+	}
 }

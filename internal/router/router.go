@@ -2,6 +2,7 @@ package router
 
 import (
 	"io/fs"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -130,14 +131,23 @@ func New(deps RouterDeps) *chi.Mux {
 		r.Get("/data-sources/cores/{version}", core.ViewPage(deps.WebDeps))
 		r.Get("/searches", search.ListPage(deps.WebDeps))
 		r.Get("/search/{uuid}", search.ViewPage(deps.WebDeps))
-		r.Get("/search/{uuid}/context", search.ContextPage(deps.WebDeps))
-		r.Get("/search/{uuid}/extensions", search.SearchExtensionsPartial(deps.WebDeps))
-		r.Get("/search/{uuid}/extension/{slug}", search.ExtensionResultsPage(deps.WebDeps))
-		r.Get("/search/{uuid}/export", search.ExportCSV(deps.WebDeps))
+		contextReads := chi.Router(r)
+		if opts.RateLimitEnabled {
+			contextReads = r.With(limitByClientIP(60, time.Minute))
+		}
+		contextReads.Get("/search/{uuid}/context", search.ContextPage(deps.WebDeps))
+		// Each of these reads a stored result, so they share one per-address budget.
+		resultReads := chi.Router(r)
+		if opts.RateLimitEnabled {
+			resultReads = r.With(limitByClientIP(60, time.Minute))
+		}
+		resultReads.Get("/search/{uuid}/extensions", search.SearchExtensionsPartial(deps.WebDeps))
+		resultReads.Get("/search/{uuid}/extension/{slug}", search.ExtensionResultsPage(deps.WebDeps))
+		resultReads.Get("/search/{uuid}/export", search.ExportCSV(deps.WebDeps))
 		if deps.OGGen != nil {
 			ogHandler := search.OGImage(deps.WebDeps, deps.OGGen)
 			if opts.RateLimitEnabled {
-				r.With(httprate.LimitByIP(60, time.Minute)).Get("/search/{uuid}/og.png", ogHandler)
+				r.With(limitByClientIP(60, time.Minute)).Get("/search/{uuid}/og.png", ogHandler)
 			} else {
 				r.Get("/search/{uuid}/og.png", ogHandler)
 			}
@@ -145,7 +155,7 @@ func New(deps RouterDeps) *chi.Mux {
 		// Search creation gets the same per-address limit as POST /api/v1/search.
 		submitSearch := search.SubmitSearch(deps.WebDeps)
 		if opts.RateLimitEnabled {
-			r.With(httprate.LimitByIP(10, time.Minute)).Post("/search", submitSearch)
+			r.With(limitByClientIP(10, time.Minute)).Post("/search", submitSearch)
 		} else {
 			r.Post("/search", submitSearch)
 		}
@@ -173,7 +183,7 @@ func New(deps RouterDeps) *chi.Mux {
 	if opts.MCPEnabled {
 		mcpHandler := dynamicMCPHandler(reg)
 		if opts.RateLimitEnabled {
-			r.With(mcpWriteDeadline, mcpBodyLimit, httprate.LimitByIP(100, time.Minute)).Mount("/mcp", mcpHandler)
+			r.With(mcpWriteDeadline, mcpBodyLimit, limitByClientIP(100, time.Minute)).Mount("/mcp", mcpHandler)
 		} else {
 			r.With(mcpWriteDeadline, mcpBodyLimit).Mount("/mcp", mcpHandler)
 		}
@@ -184,7 +194,7 @@ func New(deps RouterDeps) *chi.Mux {
 		r.Use(middleware.AllowContentType("application/json"))
 		r.Use(api.JSONRecoverer)
 		if opts.RateLimitEnabled {
-			r.Use(httprate.LimitByIP(100, time.Minute))
+			r.Use(limitByClientIP(100, time.Minute))
 		}
 
 		r.Route("/v1", func(r chi.Router) {
@@ -214,7 +224,7 @@ func New(deps RouterDeps) *chi.Mux {
 
 			r.Route("/search", func(r chi.Router) {
 				if opts.RateLimitEnabled {
-					r.Use(httprate.LimitByIP(10, time.Minute))
+					r.Use(limitByClientIP(10, time.Minute))
 				}
 				r.Method(http.MethodPost, "/", search.CreateSearchV1(reg))
 				r.Method(http.MethodGet, "/{id}", search.ViewSearchV1(reg))
@@ -406,7 +416,7 @@ func legacyDomainRedirect(appURL string, domains []string) func(http.Handler) ht
 				if strings.HasPrefix(r.URL.Path, "/search/") {
 					target += r.URL.Path
 				}
-				http.Redirect(w, r, target, http.StatusMovedPermanently)
+				http.Redirect(w, r, target, http.StatusMovedPermanently) // #nosec G710 -- target is the configured APP_URL plus a /search/ path
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -449,4 +459,18 @@ func mcpBodyLimit(next http.Handler) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, mcpMaxBodyBytes)
 		next.ServeHTTP(w, r)
 	})
+}
+
+// limitByClientIP keys on r.RemoteAddr, which middleware.ClientIP has already
+// replaced with the resolved client address when TRUSTED_PROXIES is set.
+func limitByClientIP(requestLimit int, window time.Duration) func(http.Handler) http.Handler {
+	return httprate.LimitBy(requestLimit, window, clientIPKey)
+}
+
+func clientIPKey(r *http.Request) (string, error) {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		ip = r.RemoteAddr
+	}
+	return httprate.CanonicalizeIP(ip), nil
 }

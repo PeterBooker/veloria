@@ -2,8 +2,8 @@ package index
 
 import (
 	"errors"
+	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"unicode/utf8"
@@ -11,32 +11,36 @@ import (
 	cindex "veloria/internal/codesearch/index"
 )
 
+// ErrCorruptIndex reports that an index file holds invalid data and has to be
+// rebuilt. Other Open errors, such as running out of file descriptors or
+// address space, say nothing about the data on disk.
+var ErrCorruptIndex = errors.New("corrupt index")
+
 // Open opens an existing trigram index at the given directory path.
 // The path should point to the directory containing the "trigrams" file.
-// Returns nil if the trigrams file is missing or the index is corrupt, so
-// callers can delete the bad directory and fall back to a sibling version.
-func Open(path string) (idx *Index) {
+// A missing trigrams file yields an error matching fs.ErrNotExist and invalid
+// index data one matching ErrCorruptIndex; only those mean the directory can be
+// deleted and rebuilt.
+func Open(path string) (idx *Index, err error) {
 	trigramsPath := filepath.Join(path, "trigrams")
-
-	// Check existence before calling cindex.Open, which log.Fatals on missing files.
-	if _, err := os.Stat(trigramsPath); err != nil {
-		return nil
-	}
 
 	// cindex.Open panics with "corrupt index" on malformed data rather than
 	// returning an error. Recover so one bad index cannot crash the service
 	// at startup via the goroutines spawned in manager.NewManager.
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("corrupt index at %s: %v", trigramsPath, r)
 			idx = nil
+			err = fmt.Errorf("%w at %s: %v", ErrCorruptIndex, trigramsPath, r)
 		}
 	}()
 
-	return &Index{
-		dir: path,
-		idx: cindex.Open(trigramsPath),
+	ix, err := cindex.Open(trigramsPath)
+	if err != nil {
+		return nil, err
 	}
+	idx = &Index{dir: path, idx: ix}
+	idx.refs.Store(1)
+	return idx, nil
 }
 
 // isTextFile determines whether the file at the given path is a UTF-8 encoded text file.

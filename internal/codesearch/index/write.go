@@ -470,7 +470,11 @@ type postHeap struct {
 
 func (h *postHeap) addFile(w *Buffer, ends []int) {
 	w.Flush()
-	data := mmapFile(w.file).d
+	mm, err := mmapFile(w.file)
+	if err != nil {
+		log.Fatal(err)
+	}
+	data := mm.d
 	start := 0
 	for _, end := range ends {
 		var r allPostReader

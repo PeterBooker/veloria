@@ -2,6 +2,8 @@ package repo
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"veloria/internal/config"
+	"veloria/internal/index"
 )
 
 // The paginated updates feed can repeat a slug within one batch; duplicates
@@ -152,5 +155,78 @@ func TestPrepareUpdatesSkipsInvalidSlugs(t *testing.T) {
 	}
 	if !slices.Contains(logged, `"a\nb"`) || !slices.Contains(logged, `"it's"`) || !slices.Contains(logged, `".."`) {
 		t.Errorf("logged slugs are not quoted as expected: %q", logged)
+	}
+}
+
+// An index on disk whose extension is not in the store is never swapped in, so
+// LoadIndexes must release it instead of leaving it mapped.
+func TestLoadIndexesReleasesUnusedIndex(t *testing.T) {
+	dataDir := t.TempDir()
+	sourceDir := filepath.Join(dataDir, "plugins", "source", "orphan")
+	indexDir := filepath.Join(dataDir, "plugins", "index", "orphan")
+	if err := os.MkdirAll(sourceDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceDir, "a.php"), []byte("<?php echo 'needle';\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trigrams := filepath.Join(indexDir, "trigrams")
+	index.IndexDirToFile(sourceDir, trigrams, "")
+
+	store := NewExtensionStore(StoreConfig[*Plugin]{
+		Ctx:           context.Background(),
+		Config:        &config.Config{DataDir: dataDir},
+		Logger:        zap.NewNop(),
+		ExtensionType: TypePlugins,
+	})
+	if err := store.LoadIndexes(); err != nil {
+		t.Fatal(err)
+	}
+
+	maps, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		t.Skipf("no /proc/self/maps: %v", err)
+	}
+	if n := strings.Count(string(maps), trigrams); n != 0 {
+		t.Fatalf("%d mappings of %s remain after LoadIndexes skipped it, want none", n, trigrams)
+	}
+}
+
+// A corrupt index is deleted so it gets rebuilt, but one that only failed to
+// open or map (EMFILE, ENOMEM at startup) may be valid and must be kept.
+func TestLoadIndexesDeletesOnlyCorruptIndexes(t *testing.T) {
+	dataDir := t.TempDir()
+	indexRoot := filepath.Join(dataDir, "plugins", "index")
+
+	corrupt := filepath.Join(indexRoot, "corrupt")
+	if err := os.MkdirAll(corrupt, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corrupt, "trigrams"), []byte("not a real index"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A directory opens but cannot be mapped (ENODEV), standing in for a
+	// transient open or mmap failure.
+	unmappable := filepath.Join(indexRoot, "unmappable")
+	if err := os.MkdirAll(filepath.Join(unmappable, "trigrams", "entry"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewExtensionStore(StoreConfig[*Plugin]{
+		Ctx:           context.Background(),
+		Config:        &config.Config{DataDir: dataDir},
+		Logger:        zap.NewNop(),
+		ExtensionType: TypePlugins,
+	})
+	if err := store.LoadIndexes(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(corrupt); !os.IsNotExist(err) {
+		t.Fatalf("corrupt index directory was kept (stat error %v), want it removed", err)
+	}
+	if _, err := os.Stat(unmappable); err != nil {
+		t.Fatalf("index that failed to map was deleted: %v", err)
 	}
 }

@@ -1,6 +1,8 @@
 package index
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -163,8 +165,9 @@ func TestIsTextFile_NonexistentFile(t *testing.T) {
 
 func TestOpen_MissingTrigrams(t *testing.T) {
 	dir := t.TempDir()
-	if got := Open(dir); got != nil {
-		t.Fatalf("Open(%q) = %v, want nil for missing trigrams file", dir, got)
+	got, err := Open(dir)
+	if got != nil || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Open(%q) = %v, %v; want nil and a not-exist error for missing trigrams file", dir, got, err)
 	}
 }
 
@@ -179,9 +182,30 @@ func TestOpen_CorruptTrigrams(t *testing.T) {
 	// The whole point of this test: a corrupt index must not panic the caller.
 	// Before the fix, cindex.Open's panic escaped through Open and crashed the
 	// goroutine in manager.NewManager at service startup.
-	got := Open(dir)
-	if got != nil {
-		t.Fatalf("Open(%q) = %v, want nil for corrupt trigrams file", dir, got)
+	got, err := Open(dir)
+	if got != nil || !errors.Is(err, ErrCorruptIndex) {
+		t.Fatalf("Open(%q) = %v, %v; want nil and ErrCorruptIndex for corrupt trigrams file", dir, got, err)
+	}
+	if maps, fds := countMappings(t, filepath.Join(dir, "trigrams")); maps != 0 || fds != 0 {
+		t.Fatalf("rejected corrupt index still holds %d mappings and %d fds", maps, fds)
+	}
+}
+
+// An index file that cannot be mapped must fail the open, not exit the
+// process. A directory opens fine but cannot be mapped (ENODEV).
+func TestOpen_UnmappableTrigrams(t *testing.T) {
+	dir := t.TempDir()
+	trigrams := filepath.Join(dir, "trigrams")
+	if err := os.MkdirAll(filepath.Join(trigrams, "entry"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Open(dir)
+	if got != nil || err == nil {
+		t.Fatalf("Open(%q) = %v, %v; want nil and an error for an unmappable trigrams file", dir, got, err)
+	}
+	if errors.Is(err, ErrCorruptIndex) || errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Open(%q) error %v says the index is corrupt or missing; a mapping failure must not", dir, err)
 	}
 }
 
