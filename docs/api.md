@@ -127,7 +127,7 @@ Create a new code search. This is an asynchronous operation — the search is qu
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `term` | string | yes | Search term (regex supported), at most 255 bytes |
+| `term` | string | yes | Search term (regex supported), at most 255 bytes and not too complex to compile (large repetitions of broad character classes such as `\pL{1000}` are refused) |
 | `repo` | string | yes | Extension type: `plugins`, `themes`, or `cores` |
 | `file_match` | string | no | Regex to include only matching filenames, at most 255 bytes |
 | `exclude_file_match` | string | no | Regex to exclude matching filenames, at most 255 bytes |
@@ -151,7 +151,7 @@ Create a new code search. This is an asynchronous operation — the search is qu
 The request body is limited to 1 MiB.
 
 **Errors:**
-- `400` — Missing or invalid fields, including a term or file filter that is too long or not a valid regex
+- `400` — Missing or invalid fields, including a term or file filter that is too long or not a valid regex, or a term that is too complex
 - `413` — Request body larger than 1 MiB
 - `503` — Search unavailable, or four searches are already running (sent with a `Retry-After` header; retry after that many seconds)
 
