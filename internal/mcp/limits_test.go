@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -332,7 +333,8 @@ func TestGrepFile_Deadline(t *testing.T) {
 
 func TestGrepSingleFile_ChecksContextBetweenReads(t *testing.T) {
 	// 32,000 lines arrive in a single read of the scan buffer, and the reader
-	// only consults the context when it reads.
+	// only consults the context when it reads. The loop should check it
+	// at least every 8 KiB.
 	const lines = 32_000
 	path := filepath.Join(t.TempDir(), "short.txt")
 	if err := os.WriteFile(path, bytes.Repeat([]byte("x\n"), lines), 0o600); err != nil {
@@ -344,8 +346,94 @@ func TestGrepSingleFile_ChecksContextBetweenReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if checks, want := ctx.calls.Load(), int64(lines/512); checks < want {
+	if checks, want := ctx.calls.Load(), int64(2*lines/(8<<10)); checks < want {
 		t.Errorf("context consulted %d times while matching %d lines, want at least %d", checks, lines, want)
+	}
+}
+
+func TestGrepFile_ProgramSizeCap(t *testing.T) {
+	root := t.TempDir()
+	writeSource(t, filepath.Join(root, "demo", "demo.php.gz"), []byte("<?php\n// needle here\n"))
+	svc := newTestService(t, root, nil)
+
+	// 249 bytes that compile to 35,000 instructions: matching costs 35,000
+	// steps per byte of input.
+	query := strings.Repeat(".{1000}", 35) + `\x00`
+	for _, caseSensitive := range []bool{false, true} {
+		_, err := svc.GrepFile(context.Background(), GrepFileParams{Repo: "plugins", Slug: "demo", Query: query, CaseSensitive: caseSensitive})
+		if !errors.Is(err, errGrepTooComplex) {
+			t.Errorf("case sensitive %v: err = %v, want errGrepTooComplex", caseSensitive, err)
+		}
+	}
+
+	resp, err := svc.GrepFile(context.Background(), GrepFileParams{Repo: "plugins", Slug: "demo", Query: `need.{0,200}\s*here`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.TotalMatches != 1 {
+		t.Errorf("total matches = %d, want 1", resp.TotalMatches)
+	}
+}
+
+func TestGrepSingleFile_LongLineMatchCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.min.js")
+	line := "needle" + strings.Repeat("a", maxGrepMatchLineBytes) + "haystack\n"
+	if err := os.WriteFile(path, []byte(line+"haystack\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		query     string
+		wantLines []int
+	}{
+		{"needle", []int{1}},
+		{"haystack", []int{2}},
+	}
+	for _, tt := range tests {
+		matches, _, truncated, err := grepSingleFile(context.Background(), path, regexp.MustCompile(tt.query), 0, maxGrepMatches, maxGrepFileBytes, make([]byte, 0, scanBufferSize))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []int
+		for _, m := range matches {
+			lines = append(lines, m.Line)
+		}
+		if !slices.Equal(lines, tt.wantLines) {
+			t.Errorf("%q matched lines %v, want %v", tt.query, lines, tt.wantLines)
+		}
+		if !truncated {
+			t.Errorf("%q: truncated = false, want true for a line longer than the match cap", tt.query)
+		}
+	}
+}
+
+func TestGrepFile_LongLineReleasesSlot(t *testing.T) {
+	// One 768 KiB line, as in a minified script, and a query that never
+	// matches it. Matching the whole line is one call into the regexp
+	// package, which cannot be interrupted.
+	const lineBytes = 768 << 10
+	root := t.TempDir()
+	writeSource(t, filepath.Join(root, "min", "app.min.js.gz"), []byte(strings.Repeat("a", lineBytes)+"\n"))
+	svc := newTestService(t, root, nil)
+	query := `.{250}\x00`
+
+	// The time one capped line takes on this machine, in this build mode.
+	re := regexp.MustCompile("(?i)" + query)
+	chunk := bytes.Repeat([]byte("a"), maxGrepMatchLineBytes)
+	start := time.Now()
+	re.Match(chunk)
+	perChunk := time.Since(start)
+
+	const cancelAfter = 50 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), cancelAfter)
+	defer cancel()
+	start = time.Now()
+	_, err := svc.GrepFile(ctx, GrepFileParams{Repo: "plugins", Slug: "min", Query: query})
+	elapsed := time.Since(start)
+
+	t.Logf("one %d KiB chunk takes %s; the call returned after %s (%v)", maxGrepMatchLineBytes>>10, perChunk, elapsed, err)
+	if limit := cancelAfter + 4*perChunk; elapsed > limit {
+		t.Errorf("the call held its slot for %s after a %s deadline, want at most %s", elapsed, cancelAfter, limit)
 	}
 }
 
