@@ -339,6 +339,8 @@ Veloria discovers extensions through two mechanisms:
 
 New slugs are fetched individually via `FetchPluginInfo`/`FetchThemeInfo` and saved to the database. A full SVN scan runs every 7 days.
 
+Each paginated scan of the AspireCloud catalog stops with an error after 2,000 pages, 200,000 records or two hours, whichever comes first, and logs `Stopping catalog scan`. The limits sit far above the real catalogs (about 60,000 plugins and 13,000 themes), so they only stop a misbehaving upstream. A stopped scan keeps its watermark and full-scan timestamp, so the next update cycle runs it again.
+
 ## Graceful Degradation
 
 Veloria is designed to run in degraded mode when dependencies are unavailable:
