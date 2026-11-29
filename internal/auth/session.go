@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/antonlindstrom/pgstore"
 	"github.com/google/uuid"
@@ -23,39 +25,64 @@ const UserContextKey contextKey = "user"
 
 const sessionName = "veloria-session"
 
+const (
+	userSessionMaxAge = 86400 * 7
+	// A pending OAuth flow only has to outlive the round trip to the provider.
+	oauthFlowMaxAge = 10 * 60
+)
+
+var sessionCleanupInterval = 5 * time.Minute
+
 // SessionStore manages user sessions.
 type SessionStore struct {
 	store      sessions.Store
 	closeStore func()
+	closeOnce  sync.Once
 	db         *gorm.DB
 }
 
-// NewSessionStore creates a new session store using PostgreSQL.
+// NewSessionStore creates a new session store using PostgreSQL. It deletes
+// expired session rows in the background until Close is called.
 func NewSessionStore(sqlDB *sql.DB, db *gorm.DB, cfg *config.Config) (*SessionStore, error) {
+	options := func(maxAge int) *sessions.Options {
+		return &sessions.Options{
+			Path:     "/",
+			MaxAge:   maxAge,
+			HttpOnly: true,
+			Secure:   cfg.Env != "development",
+			SameSite: http.SameSiteLaxMode,
+		}
+	}
+
 	store, err := pgstore.NewPGStoreFromPool(sqlDB, []byte(cfg.SessionSecret))
 	if err != nil {
 		return nil, err
 	}
+	store.Options = options(userSessionMaxAge)
 
-	store.Options = &sessions.Options{
-		Path:     "/",
-		MaxAge:   86400 * 7, // 7 days
-		HttpOnly: true,
-		Secure:   cfg.Env != "development",
-		SameSite: http.SameSiteLaxMode,
+	flowStore, err := pgstore.NewPGStoreFromPool(sqlDB, []byte(cfg.SessionSecret))
+	if err != nil {
+		return nil, err
 	}
+	flowStore.Options = options(oauthFlowMaxAge)
+	gothic.Store = flowStore
 
-	// Configure gothic to use our session store
-	gothic.Store = store
+	// Both stores write to http_sessions, so one cleanup covers them.
+	quit, done := store.Cleanup(sessionCleanupInterval)
 
-	return &SessionStore{store: store, closeStore: store.Close, db: db}, nil
+	return &SessionStore{store: store, db: db, closeStore: func() {
+		store.StopCleanup(quit, done)
+		store.Close()
+	}}, nil
 }
 
-// Close cleans up the session store.
+// Close stops the expired-session cleanup and closes the session store.
 func (s *SessionStore) Close() {
-	if s.closeStore != nil {
-		s.closeStore()
-	}
+	s.closeOnce.Do(func() {
+		if s.closeStore != nil {
+			s.closeStore()
+		}
+	})
 }
 
 // SetUser signs the user in on a new session. The session the request

@@ -96,6 +96,10 @@ func New(deps RouterDeps) *chi.Mux {
 	r.Get("/login", dynamicLoginHandler(reg, deps.WebDeps))
 	r.Get("/logout", dynamicLogoutHandler(reg))
 	r.Route("/auth", func(r chi.Router) {
+		// Every new OAuth flow stores a session row.
+		if opts.RateLimitEnabled {
+			r.Use(limitByClientIP(20, time.Minute))
+		}
 		r.Get("/{provider}", dynamicBeginAuth(reg))
 		r.Get("/{provider}/callback", dynamicAuthCallback(reg))
 	})
