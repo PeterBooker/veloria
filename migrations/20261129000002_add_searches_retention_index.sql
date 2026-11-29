@@ -1,9 +1,8 @@
+-- +goose NO TRANSACTION
 -- +goose Up
--- +goose StatementBegin
-CREATE INDEX idx_searches_anonymous_created_at ON searches(created_at) WHERE user_id IS NULL;
--- +goose StatementEnd
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_searches_anonymous_created_at
+    ON searches (created_at)
+    WHERE user_id IS NULL;
 
 -- +goose Down
--- +goose StatementBegin
-DROP INDEX IF EXISTS idx_searches_anonymous_created_at;
--- +goose StatementEnd
+DROP INDEX CONCURRENTLY IF EXISTS idx_searches_anonymous_created_at;
