@@ -2,7 +2,7 @@
 
 All API endpoints are under `/api/v1/`. Requests must include `Content-Type: application/json`.
 
-Rate limiting is enabled by default: 100 requests/minute for general API routes, 10 requests/minute for search. The web search form (`POST /search`) and search reports (`POST /search/{uuid}/report`) have the same 10 requests/minute limit. The search result partials and CSV export (`/search/{uuid}/extensions`, `/search/{uuid}/extension/{slug}` and `/search/{uuid}/export`) share a limit of 60 requests/minute. The search context modal (`GET /search/{uuid}/context`) has its own limit of 60 requests/minute. The OAuth routes (`/auth/{provider}` and its callback) share a limit of 20 requests/minute.
+Rate limiting is enabled by default: 100 requests/minute for general API routes, 10 requests/minute for search. The web search form (`POST /search`) and search reports (`POST /search/{uuid}/report`) have the same 10 requests/minute limit, and the search lists (`GET /searches` and `GET /searches/own`) share a 60 requests/minute limit. The search result partials and CSV export (`/search/{uuid}/extensions`, `/search/{uuid}/extension/{slug}` and `/search/{uuid}/export`) share a limit of 60 requests/minute. The search context modal (`GET /search/{uuid}/context`) has its own limit of 60 requests/minute. The OAuth routes (`/auth/{provider}` and its callback) share a limit of 20 requests/minute.
 
 ## Response Format
 
@@ -221,7 +221,7 @@ These serve the HTML web interface:
 | GET | `/data-sources/plugins/{slug}` | Plugin detail page |
 | GET | `/data-sources/themes/{slug}` | Theme detail page |
 | GET | `/data-sources/cores/{version}` | Core detail page |
-| GET | `/searches` | Public search list |
+| GET | `/searches` | Public search list (rate limited, 60 requests/minute) |
 | GET | `/search/{uuid}` | Search result page |
 | GET | `/search/{uuid}/context` | Search context page (rate limited) |
 | GET | `/search/{uuid}/extensions` | Search extensions partial (htmx, rate limited) |
@@ -229,7 +229,7 @@ These serve the HTML web interface:
 | GET | `/search/{uuid}/export` | Export search results as CSV (rate limited) |
 | GET | `/search/{uuid}/og.png` | OG image for search (rate limited) |
 | POST | `/search` | Submit search (web form, rate limited) |
-| GET | `/searches/own` | Current user's searches |
+| GET | `/searches/own` | Current user's searches (rate limited, shares the `/searches` limit) |
 | GET | `/my-searches` | Redirect to `/searches/own` |
 | POST | `/search/{uuid}/report` | Report a public search (requires login, rate limited; optional `reason` up to 1,000 characters) |
 | GET | `/login` | OAuth login page |

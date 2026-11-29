@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"math"
@@ -128,11 +129,11 @@ func DataSourceItemsPartial(d *Deps, repoType string) http.HandlerFunc {
 
 		switch repoType {
 		case "plugins":
-			items, total = fetchPluginItems(d, page, pageSize, search)
+			items, total = fetchPluginItems(r.Context(), d, page, pageSize, search)
 		case "themes":
-			items, total = fetchThemeItems(d, page, pageSize, search)
+			items, total = fetchThemeItems(r.Context(), d, page, pageSize, search)
 		case "cores":
-			items, total = fetchCoreItems(d, page, pageSize, search)
+			items, total = fetchCoreItems(r.Context(), d, page, pageSize, search)
 		default:
 			http.Error(w, "Data source not found", http.StatusNotFound)
 			return
@@ -289,7 +290,7 @@ func datasourceTableAndSlugCol(repoType string) (string, string) {
 	}
 }
 
-func fetchPluginItems(d *Deps, page int, pageSize int, search string) ([]DataSourceItem, int) {
+func fetchPluginItems(ctx context.Context, d *Deps, page int, pageSize int, search string) ([]DataSourceItem, int) {
 	offset := (page - 1) * pageSize
 
 	type pluginRow struct {
@@ -302,7 +303,7 @@ func fetchPluginItems(d *Deps, page int, pageSize int, search string) ([]DataSou
 		TotalSize  int64
 	}
 
-	query := d.DB().Table("plugins").Where("deleted_at IS NULL")
+	query := d.DB().WithContext(ctx).Table("plugins").Where("deleted_at IS NULL")
 	if search != "" {
 		like := "%" + search + "%"
 		query = query.Where("name ILIKE ? OR slug ILIKE ?", like, like)
@@ -337,7 +338,7 @@ func fetchPluginItems(d *Deps, page int, pageSize int, search string) ([]DataSou
 	return items, int(total)
 }
 
-func fetchThemeItems(d *Deps, page int, pageSize int, search string) ([]DataSourceItem, int) {
+func fetchThemeItems(ctx context.Context, d *Deps, page int, pageSize int, search string) ([]DataSourceItem, int) {
 	offset := (page - 1) * pageSize
 
 	type themeRow struct {
@@ -350,7 +351,7 @@ func fetchThemeItems(d *Deps, page int, pageSize int, search string) ([]DataSour
 		TotalSize  int64
 	}
 
-	query := d.DB().Table("themes").Where("deleted_at IS NULL")
+	query := d.DB().WithContext(ctx).Table("themes").Where("deleted_at IS NULL")
 	if search != "" {
 		like := "%" + search + "%"
 		query = query.Where("name ILIKE ? OR slug ILIKE ?", like, like)
@@ -385,7 +386,7 @@ func fetchThemeItems(d *Deps, page int, pageSize int, search string) ([]DataSour
 	return items, int(total)
 }
 
-func fetchCoreItems(d *Deps, page int, pageSize int, search string) ([]DataSourceItem, int) {
+func fetchCoreItems(ctx context.Context, d *Deps, page int, pageSize int, search string) ([]DataSourceItem, int) {
 	offset := (page - 1) * pageSize
 
 	type coreRow struct {
@@ -395,7 +396,7 @@ func fetchCoreItems(d *Deps, page int, pageSize int, search string) ([]DataSourc
 		TotalSize int64
 	}
 
-	query := d.DB().Table("cores").Where("deleted_at IS NULL")
+	query := d.DB().WithContext(ctx).Table("cores").Where("deleted_at IS NULL")
 	if search != "" {
 		like := "%" + search + "%"
 		query = query.Where("version ILIKE ?", like)
