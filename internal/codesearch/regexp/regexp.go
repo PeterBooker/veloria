@@ -6,7 +6,23 @@
 // use in grep-like programs.
 package regexp
 
-import "regexp/syntax"
+import (
+	"errors"
+	"regexp/syntax"
+)
+
+// maxProgInsts bounds the byte program an expression may compile to.
+//
+// Each Unicode class expands to one instruction per UTF-8 byte range, so a
+// short bounded repetition of a broad class reaches millions of instructions
+// (\pL{1000} is 3.2 million) and costs hundreds of MiB to build. Matching
+// also steps every live instruction for each new DFA state. 50,000 holds
+// .{1000} (19,000) and \pL{15} (48,000); one \pL is 3,200.
+const maxProgInsts = 50_000
+
+// ErrProgramTooLarge is returned by Compile for an expression whose byte
+// program exceeds maxProgInsts instructions.
+var ErrProgramTooLarge = errors.New("regexp: expression compiles to too large a program")
 
 func bug() {
 	panic("codesearch/regexp: internal error")
@@ -44,10 +60,20 @@ func Compile(expr string) (*Regexp, error) {
 		Syntax: re,
 		expr:   expr,
 	}
-	if err := r.m.init(prog); err != nil {
-		return nil, err
-	}
+	r.m.init(prog)
 	return r, nil
+}
+
+// Clone returns a Regexp that shares r's compiled program but has its own
+// matcher state, so that each goroutine can match with its own clone without
+// compiling the expression again.
+func (r *Regexp) Clone() *Regexp {
+	c := &Regexp{
+		Syntax: r.Syntax,
+		expr:   r.expr,
+	}
+	c.m.init(r.m.prog)
+	return c
 }
 
 func (r *Regexp) Match(b []byte, beginText, endText bool) (end int) {

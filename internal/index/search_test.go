@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -146,6 +148,121 @@ func TestCompileSearchRejectsOversizedInput(t *testing.T) {
 	}
 	if _, err := CompileSearch(long[:MaxPatternLen], &SearchOptions{FileRegexp: long[:MaxFileFilterLen], ExcludeFileRegexp: long[:MaxFileFilterLen]}); err != nil {
 		t.Fatalf("input at the limits: unexpected error %v", err)
+	}
+}
+
+// complexTerm is 252 bytes, under MaxPatternLen, and valid syntax, but its
+// codesearch program would be 89 million instructions and about 18 GiB to
+// build.
+var complexTerm = strings.Repeat(`\pL{1000}`, 28)
+
+// Web, API and MCP all call ValidatePattern before they take a search slot,
+// so a term too complex to compile must be refused there, in either case mode.
+func TestValidatePatternRejectsTooComplex(t *testing.T) {
+	if len(complexTerm) > MaxPatternLen {
+		t.Fatalf("test term is %d bytes, over MaxPatternLen", len(complexTerm))
+	}
+	for _, term := range []string{complexTerm, `\pL{1000}`, `[α-ω]{1000}[α-ω]{1000}`} {
+		if err := ValidatePattern(term); !errors.Is(err, ErrPatternTooComplex) {
+			t.Fatalf("ValidatePattern(%.40q): got %v, want ErrPatternTooComplex", term, err)
+		}
+	}
+	for _, term := range []string{`function\s+\w+\(`, `.{1000}`, `\pL+`, `wp_ajax_\w+`} {
+		if err := ValidatePattern(term); err != nil {
+			t.Fatalf("ValidatePattern(%q): unexpected error %v", term, err)
+		}
+	}
+}
+
+// MCP calls ValidatePattern with no length check of its own, so an oversized
+// term must be refused before it is parsed or compiled.
+func TestValidatePatternRejectsOversizedBeforeCompiling(t *testing.T) {
+	term := strings.Repeat("a", 1<<20)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	err := ValidatePattern(term)
+	runtime.ReadMemStats(&after)
+
+	if !errors.Is(err, ErrPatternTooLong) {
+		t.Fatalf("1 MiB term: got %v, want ErrPatternTooLong", err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 64<<10 {
+		t.Fatalf("1 MiB term: ValidatePattern allocated %d bytes, want it refused before parsing or compiling", n)
+	}
+}
+
+// CompileSearch is the last point every search passes through, so it refuses
+// the term too.
+func TestCompileSearchRejectsTooComplex(t *testing.T) {
+	for _, term := range []string{`\pL{1000}`, complexTerm} {
+		for _, ignoreCase := range []bool{true, false} {
+			if _, err := CompileSearch(term, &SearchOptions{IgnoreCase: ignoreCase}); !errors.Is(err, ErrPatternTooComplex) {
+				t.Fatalf("CompileSearch(%.40q, IgnoreCase=%t): got %v, want ErrPatternTooComplex", term, ignoreCase, err)
+			}
+		}
+	}
+}
+
+// The codesearch program is compiled once per search, not once per extension:
+// each SearchCompiled call only clones it. With a cancelled context the scan
+// does no matching, so what one call allocates is that per-extension setup.
+func TestSearchCompiledDoesNotRecompile(t *testing.T) {
+	idx, _ := buildTestIndex(t, 3)
+
+	// About 48,000 instructions and 10 MiB to compile.
+	cs, err := CompileSearch(`\pL{15}`, &SearchOptions{IgnoreCase: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	const calls = 5
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range calls {
+		if _, err := idx.SearchCompiled(ctx, cs); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got error %v, want context.Canceled", err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+
+	const budget = 2 << 20
+	if perCall := (after.TotalAlloc - before.TotalAlloc) / calls; perCall > budget {
+		t.Fatalf("SearchCompiled allocated %d bytes per call, want at most %d: it is compiling the program again", perCall, budget)
+	}
+}
+
+// Every extension scan of one search shares the CompiledSearch, concurrently.
+func TestSearchCompiledSharedConcurrently(t *testing.T) {
+	const files = 10
+	idx, _ := buildTestIndex(t, files)
+
+	cs, err := CompileSearch(`needle_\d+\(\)`, &SearchOptions{IgnoreCase: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Go(func() {
+			resp, err := idx.SearchCompiled(context.Background(), cs)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if resp.FilesWithMatch != files {
+				errs <- fmt.Errorf("matched %d files, want %d", resp.FilesWithMatch, files)
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }
 
