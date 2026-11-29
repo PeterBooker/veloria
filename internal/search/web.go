@@ -264,18 +264,47 @@ func writeResultsCSV(w io.Writer, results *manager.SearchResponse) {
 }
 
 // csvCell neutralizes a cell that a spreadsheet application would otherwise
-// treat as a formula. A cell whose first character is '=', '+', '-', '@', tab
-// or carriage return is prefixed with a single quote, as OWASP recommends for
-// CSV injection.
+// treat as a formula. A single quote goes before '=', '+', '-', '@', tab or
+// carriage return wherever one starts the cell or follows ',', ';' or tab, as
+// OWASP recommends for CSV injection: spreadsheets in locales that use ';' as
+// the list separator, or that detect tab, split the field at those characters
+// and would otherwise read the next piece as a new formula cell. Double quotes
+// before the trigger are skipped because lenient parsers drop them.
 func csvCell(s string) string {
-	if s == "" {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(s); i++ {
+		if !isCSVFormulaTrigger(s[i]) {
+			continue
+		}
+		j := i - 1
+		for j >= 0 && s[j] == '"' {
+			j--
+		}
+		if j >= 0 && !isCSVDelimiter(s[j]) {
+			continue
+		}
+		b.WriteString(s[last:i])
+		b.WriteByte('\'')
+		last = i
+	}
+	if b.Len() == 0 {
 		return s
 	}
-	switch s[0] {
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func isCSVFormulaTrigger(c byte) bool {
+	switch c {
 	case '=', '+', '-', '@', '\t', '\r':
-		return "'" + s
+		return true
 	}
-	return s
+	return false
+}
+
+func isCSVDelimiter(c byte) bool {
+	return c == ',' || c == ';' || c == '\t'
 }
 
 // SubmitSearch handles search form submissions by creating a search record
