@@ -19,6 +19,7 @@ func TestShouldForcePrivate(t *testing.T) {
 		{"minified filter", `\.min\.(js|css)$`, false},
 		{"regex alternation", `\$wpdb->(query|get_results)\s*\(`, false},
 		{"regex classes", `function\s+\w+\(`, false},
+		{"regex many choices", `add_(action|filter)\s*\(\s*['"](init|wp_head|admin_init)['"]`, false},
 
 		// URLs — should be forced private.
 		{"http url", "https://example.com/scam", true},
@@ -55,6 +56,11 @@ func TestShouldForcePrivate(t *testing.T) {
 		{"regex later branch", `(foo|v[i]agra)`, true},
 		{"regex optional letter", `viag?ra`, true},
 		{"regex whitespace", `free\s+money`, true},
+		{"regex text cap alternation", `[abcd]{3}|v[i]agra`, true},
+		{"regex text cap prefix", `(?:[abcd]{3}|v)[i]agra`, true},
+		{"regex text cap domain", `(?:[abcd]{3}|spam-site\.ru)`, true},
+		{"regex text cap exceeded", `[abcd]{3}[efgh]{2}|foo`, true},
+		{"regex text cap exceeded word", `(?:[abcd]{3}[efgh]{2}|v)[i]agra`, true},
 
 		// Already private — function still returns true (caller handles dedup).
 		{"url still flagged", "https://scam.com", true},
@@ -86,7 +92,7 @@ func TestShouldForcePrivateBoundsRegexTexts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %q: %v", term, err)
 		}
-		texts := regexTexts(re)
+		texts, _ := regexTexts(re)
 		if len(texts) > maxRegexTexts {
 			t.Errorf("regexTexts(%q) returned %d texts, want at most %d", term, len(texts), maxRegexTexts)
 		}

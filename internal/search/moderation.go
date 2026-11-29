@@ -52,7 +52,7 @@ var blockedWords = []string{
 // Limits on the text derived from a regex, so a pattern full of alternations
 // or nested repeats cannot make moderation slow.
 const (
-	maxRegexTexts    = 64
+	maxRegexTexts    = 256
 	maxRegexTextLen  = 512
 	maxRegexRepeats  = 3
 	maxExpandedClass = 4
@@ -61,7 +61,9 @@ const (
 // shouldForcePrivate returns true if the search term contains a URL or
 // blocked word, meaning it should not appear in public search listings.
 // The term is a regex, so the text it spells out is checked as well as the
-// raw source: otherwise spam-site\.ru or v[i]agra would stay public.
+// raw source: otherwise spam-site\.ru or v[i]agra would stay public. A term
+// that spells out more text than the limits allow is forced private, since
+// the dropped text could hide a URL or blocked word.
 func shouldForcePrivate(term string) bool {
 	if containsModeratedText(term) {
 		return true
@@ -71,7 +73,11 @@ func shouldForcePrivate(term string) bool {
 	if err != nil {
 		return false
 	}
-	return slices.ContainsFunc(regexTexts(re), containsModeratedText)
+	texts, complete := regexTexts(re)
+	if !complete {
+		return true
+	}
+	return slices.ContainsFunc(texts, containsModeratedText)
 }
 
 func containsModeratedText(text string) bool {
@@ -91,7 +97,18 @@ func containsModeratedText(text string) bool {
 
 // regexTexts returns a bounded set of strings the regex matches, taking every
 // branch of an alternation and small class, with and without optional parts.
-func regexTexts(re *syntax.Regexp) []string {
+// complete is false when a limit dropped or shortened any of them.
+func regexTexts(re *syntax.Regexp) (texts []string, complete bool) {
+	var b regexTextBuilder
+	texts = b.texts(re)
+	return texts, !b.truncated
+}
+
+type regexTextBuilder struct {
+	truncated bool
+}
+
+func (b *regexTextBuilder) texts(re *syntax.Regexp) []string {
 	switch re.Op {
 	case syntax.OpLiteral:
 		return []string{string(re.Rune)}
@@ -100,31 +117,31 @@ func regexTexts(re *syntax.Regexp) []string {
 	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
 		return []string{"."}
 	case syntax.OpCapture, syntax.OpPlus:
-		return regexTexts(re.Sub[0])
+		return b.texts(re.Sub[0])
 	case syntax.OpStar, syntax.OpQuest:
-		return concatTexts([]string{""}, append([]string{""}, regexTexts(re.Sub[0])...))
+		return b.concat([]string{""}, append([]string{""}, b.texts(re.Sub[0])...))
 	case syntax.OpRepeat:
-		sub := regexTexts(re.Sub[0])
+		sub := b.texts(re.Sub[0])
 		texts := sub
 		for range min(re.Min, maxRegexRepeats) - 1 {
-			texts = concatTexts(texts, sub)
+			texts = b.concat(texts, sub)
 		}
 		if re.Min == 0 {
-			texts = concatTexts([]string{""}, append([]string{""}, texts...))
+			texts = b.concat([]string{""}, append([]string{""}, texts...))
 		}
 		return texts
 	case syntax.OpConcat:
 		texts := []string{""}
 		for _, sub := range re.Sub {
-			texts = concatTexts(texts, regexTexts(sub))
+			texts = b.concat(texts, b.texts(sub))
 		}
 		return texts
 	case syntax.OpAlternate:
 		var texts []string
 		for _, sub := range re.Sub {
-			texts = append(texts, regexTexts(sub)...)
+			texts = append(texts, b.texts(sub)...)
 		}
-		return concatTexts([]string{""}, texts)
+		return b.concat([]string{""}, texts)
 	default:
 		return []string{""}
 	}
@@ -169,9 +186,9 @@ func classContains(ranges []rune, r rune) bool {
 	return false
 }
 
-// concatTexts joins every prefix with every suffix, dropping duplicates and
+// concat joins every prefix with every suffix, dropping duplicates and
 // keeping within the text count and length limits.
-func concatTexts(prefixes, suffixes []string) []string {
+func (b *regexTextBuilder) concat(prefixes, suffixes []string) []string {
 	texts := make([]string, 0, min(len(prefixes)*len(suffixes), maxRegexTexts))
 	seen := make(map[string]struct{}, cap(texts))
 	for _, p := range prefixes {
@@ -179,15 +196,17 @@ func concatTexts(prefixes, suffixes []string) []string {
 			t := p + s
 			if len(t) > maxRegexTextLen {
 				t = t[:maxRegexTextLen]
+				b.truncated = true
 			}
 			if _, ok := seen[t]; ok {
 				continue
 			}
-			seen[t] = struct{}{}
-			texts = append(texts, t)
 			if len(texts) == maxRegexTexts {
+				b.truncated = true
 				return texts
 			}
+			seen[t] = struct{}{}
+			texts = append(texts, t)
 		}
 	}
 	return texts
