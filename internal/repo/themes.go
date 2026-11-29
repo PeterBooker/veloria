@@ -171,6 +171,9 @@ func (tr *ThemeStore) PrepareUpdates() ([]IndexTask, error) {
 			}
 			return db.Save(t).Error
 		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			if err := checkSlugSource(db, "themes", t.Slug, t.Source); err != nil {
+				return err
+			}
 			return db.Create(t).Error
 		} else {
 			return err

@@ -20,6 +20,7 @@ var (
 	ErrDownloadNotFound    = errors.New("download not found")
 	ErrDownloadSkipped     = errors.New("download not found, extension skipped")
 	ErrDownloadUnavailable = errors.New("download unavailable")
+	ErrSlugSourceConflict  = errors.New("slug belongs to another source")
 )
 
 // Exit codes with which the "veloria index" subcommand reports the download

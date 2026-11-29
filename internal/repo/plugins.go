@@ -176,6 +176,9 @@ func (pr *PluginStore) PrepareUpdates() ([]IndexTask, error) {
 			}
 			return db.Save(p).Error
 		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			if err := checkSlugSource(db, "plugins", p.Slug, p.Source); err != nil {
+				return err
+			}
 			return db.Create(p).Error
 		} else {
 			return err
