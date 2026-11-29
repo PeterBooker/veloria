@@ -22,7 +22,7 @@ import (
 
 type requestMarker struct{}
 
-var errNoDatabase = errors.New("no database in this test")
+var errQueryContextNoDB = errors.New("no database in this test")
 
 // contextPool is a gorm.ConnPool that fails every statement and records
 // whether each one ran under the request's context.
@@ -43,17 +43,17 @@ func (p *contextPool) record(ctx context.Context, query string) {
 
 func (p *contextPool) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
 	p.record(ctx, query)
-	return nil, errNoDatabase
+	return nil, errQueryContextNoDB
 }
 
 func (p *contextPool) ExecContext(ctx context.Context, query string, _ ...any) (sql.Result, error) {
 	p.record(ctx, query)
-	return nil, errNoDatabase
+	return nil, errQueryContextNoDB
 }
 
 func (p *contextPool) QueryContext(ctx context.Context, query string, _ ...any) (*sql.Rows, error) {
 	p.record(ctx, query)
-	return nil, errNoDatabase
+	return nil, errQueryContextNoDB
 }
 
 func (p *contextPool) QueryRowContext(ctx context.Context, query string, _ ...any) *sql.Row {
