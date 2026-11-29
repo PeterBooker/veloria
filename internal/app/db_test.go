@@ -75,7 +75,7 @@ func TestOpenDBKeepsBoundValuesOutOfTelemetry(t *testing.T) {
 			var statements []string
 			for _, s := range spans.GetSpans() {
 				for _, a := range s.Attributes {
-					if a.Key == "db.statement" {
+					if a.Key == "db.query.text" {
 						statements = append(statements, a.Value.AsString())
 					}
 				}
