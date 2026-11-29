@@ -167,7 +167,12 @@ func New(deps RouterDeps) *chi.Mux {
 		r.Get("/my-searches", search.MyListRedirect())
 
 		// Report a search (requires login - dynamically checked)
-		r.With(dynamicRequireAuth(reg)).Post("/search/{uuid}/report", report.SubmitReport(deps.WebDeps))
+		submitReport := report.SubmitReport(deps.WebDeps)
+		if opts.RateLimitEnabled {
+			r.With(limitByClientIP(10, time.Minute), dynamicRequireAuth(reg)).Post("/search/{uuid}/report", submitReport)
+		} else {
+			r.With(dynamicRequireAuth(reg)).Post("/search/{uuid}/report", submitReport)
+		}
 
 		// Admin routes
 		r.Route("/admin", func(r chi.Router) {
