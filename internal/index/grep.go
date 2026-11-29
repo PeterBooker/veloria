@@ -58,10 +58,15 @@ func getRegexpPattern(pat string, ignoreCase bool) string {
 // ValidatePattern checks whether pat is a valid regular expression
 // and rejects patterns with empty capture groups like exec() which
 // are almost always user mistakes (meant as literal parentheses).
-// It also rejects a pattern that CompileSearch would refuse as too complex,
-// with or without ignore-case, so the request fails before it takes a
-// search slot.
+// It also rejects a pattern that CompileSearch would refuse as too long or,
+// with or without ignore-case, too complex, so the request fails before it
+// takes a search slot. The length is checked first: MCP calls this with no
+// length check of its own, and compiling an unbounded term is the cost the
+// other checks exist to avoid.
 func ValidatePattern(pat string) error {
+	if len(pat) > MaxPatternLen {
+		return ErrPatternTooLong
+	}
 	re, err := syntax.Parse("(?m)"+pat, syntax.Perl)
 	if err != nil {
 		return err

@@ -174,6 +174,24 @@ func TestValidatePatternRejectsTooComplex(t *testing.T) {
 	}
 }
 
+// MCP calls ValidatePattern with no length check of its own, so an oversized
+// term must be refused before it is parsed or compiled.
+func TestValidatePatternRejectsOversizedBeforeCompiling(t *testing.T) {
+	term := strings.Repeat("a", 1<<20)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	err := ValidatePattern(term)
+	runtime.ReadMemStats(&after)
+
+	if !errors.Is(err, ErrPatternTooLong) {
+		t.Fatalf("1 MiB term: got %v, want ErrPatternTooLong", err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 64<<10 {
+		t.Fatalf("1 MiB term: ValidatePattern allocated %d bytes, want it refused before parsing or compiling", n)
+	}
+}
+
 // CompileSearch is the last point every search passes through, so it refuses
 // the term too.
 func TestCompileSearchRejectsTooComplex(t *testing.T) {
