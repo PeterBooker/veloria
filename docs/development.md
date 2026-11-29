@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Go 1.26.0**
+- **Go 1.27**
 - **Node.js 22+ and npm** (for frontend assets)
 - **PostgreSQL 17+** (via Docker or native install)
 - **MinIO** (S3-compatible storage, via Docker)
