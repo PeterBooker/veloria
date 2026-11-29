@@ -261,6 +261,7 @@ func (r *ExtensionStore[T]) LoadIndexes() error {
 		// Update the extension's index
 		if err := r.UpdateIndex(loadedIdx, slug); err != nil {
 			r.l.Debug("Skipping index", zap.String("slug", slug), zap.Error(err))
+			loadedIdx.Close()
 			continue
 		}
 
@@ -692,6 +693,7 @@ func (r *ExtensionStore[T]) makeIndexTask(taskExt T, taskSlug, taskSource string
 			}
 
 			if err := r.UpdateIndex(newIdx, taskSlug); err != nil {
+				newIdx.Close()
 				r.l.Error("Failed to update index", zap.String("slug", taskSlug), zap.Error(err))
 				return fmt.Errorf("failed to update index for %s: %w", taskSlug, err)
 			}

@@ -13,12 +13,13 @@ import (
 
 // Open opens an existing trigram index at the given directory path.
 // The path should point to the directory containing the "trigrams" file.
-// Returns nil if the trigrams file is missing or the index is corrupt, so
-// callers can delete the bad directory and fall back to a sibling version.
+// Returns nil if the trigrams file is missing, cannot be opened or mapped, or
+// the index is corrupt, so callers can delete the bad directory and fall back
+// to a sibling version.
 func Open(path string) (idx *Index) {
 	trigramsPath := filepath.Join(path, "trigrams")
 
-	// Check existence before calling cindex.Open, which log.Fatals on missing files.
+	// A missing index is an expected state, so it is not logged as a failure.
 	if _, err := os.Stat(trigramsPath); err != nil {
 		return nil
 	}
@@ -33,10 +34,14 @@ func Open(path string) (idx *Index) {
 		}
 	}()
 
-	return &Index{
-		dir: path,
-		idx: cindex.Open(trigramsPath),
+	ix, err := cindex.Open(trigramsPath)
+	if err != nil {
+		log.Printf("failed to open index at %s: %v", trigramsPath, err)
+		return nil
 	}
+	idx = &Index{dir: path, idx: ix}
+	idx.refs.Store(1)
+	return idx
 }
 
 // isTextFile determines whether the file at the given path is a UTF-8 encoded text file.

@@ -183,6 +183,23 @@ func TestOpen_CorruptTrigrams(t *testing.T) {
 	if got != nil {
 		t.Fatalf("Open(%q) = %v, want nil for corrupt trigrams file", dir, got)
 	}
+	if maps, fds := countMappings(t, filepath.Join(dir, "trigrams")); maps != 0 || fds != 0 {
+		t.Fatalf("rejected corrupt index still holds %d mappings and %d fds", maps, fds)
+	}
+}
+
+// An index file that cannot be mapped must fail the open, not exit the
+// process. A directory opens fine but cannot be mapped (ENODEV).
+func TestOpen_UnmappableTrigrams(t *testing.T) {
+	dir := t.TempDir()
+	trigrams := filepath.Join(dir, "trigrams")
+	if err := os.MkdirAll(filepath.Join(trigrams, "entry"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := Open(dir); got != nil {
+		t.Fatalf("Open(%q) = %v, want nil for an unmappable trigrams file", dir, got)
+	}
 }
 
 func TestTruncateMatchLine(t *testing.T) {
