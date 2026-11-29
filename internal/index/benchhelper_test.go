@@ -104,9 +104,9 @@ func buildPluginIndex(b *testing.B, compress bool) *Index {
 		}
 	}
 
-	idx := Open(indexDir)
-	if idx == nil {
-		b.Fatal("failed to open built index")
+	idx, err := Open(indexDir)
+	if err != nil {
+		b.Fatalf("failed to open built index: %v", err)
 	}
 
 	b.Cleanup(func() { idx.Close() })

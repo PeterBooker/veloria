@@ -33,6 +33,7 @@ package index
 import (
 	"encoding/binary"
 	"fmt"
+	"log"
 	"os"
 )
 
@@ -50,8 +51,14 @@ var writeVersion = 1
 // the two indices src1 and src2.  If both src1 and src2 claim responsibility
 // for a path, src2 is assumed to be newer and is given preference.
 func Merge(dst, src1, src2 string) {
-	ix1 := Open(src1)
-	ix2 := Open(src2)
+	ix1, err := Open(src1)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ix2, err := Open(src2)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	// Build fileid maps.
 	var i1, i2, new int
