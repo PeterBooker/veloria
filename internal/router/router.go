@@ -165,7 +165,7 @@ func New(deps RouterDeps) *chi.Mux {
 		// Report a search (requires login - dynamically checked)
 		submitReport := report.SubmitReport(deps.WebDeps)
 		if opts.RateLimitEnabled {
-			r.With(httprate.LimitByIP(10, time.Minute), dynamicRequireAuth(reg)).Post("/search/{uuid}/report", submitReport)
+			r.With(limitByClientIP(10, time.Minute), dynamicRequireAuth(reg)).Post("/search/{uuid}/report", submitReport)
 		} else {
 			r.With(dynamicRequireAuth(reg)).Post("/search/{uuid}/report", submitReport)
 		}
