@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -274,10 +275,13 @@ func TestGrepFile_CancelledContext(t *testing.T) {
 
 	t.Run("during the walk", func(t *testing.T) {
 		// Each file costs several context checks, so this cancels the call
-		// within its first few files.
+		// within its first few files. The walk is driven directly because
+		// the deadline context GrepFile derives from this one only consults
+		// it once Done is closed.
 		ctx := newCancelAfterContext(12)
 
-		resp, err := svc.GrepFile(ctx, params)
+		resp := &GrepFileResponse{}
+		err := grepTree(ctx, filepath.Join(root, "many"), "", regexp.MustCompile("needle"), 0, maxGrepCallBytes, resp)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled (response: %+v)", err, resp)
 		}
@@ -286,6 +290,63 @@ func TestGrepFile_CancelledContext(t *testing.T) {
 			t.Errorf("context consulted %d more times after cancellation, want the walk to stop at once", late)
 		}
 	})
+}
+
+func TestGrepFile_QueryLengthCap(t *testing.T) {
+	root := t.TempDir()
+	writeSource(t, filepath.Join(root, "demo", "demo.php.gz"), []byte("<?php\n// needle here\n"))
+	svc := newTestService(t, root, nil)
+
+	atCap := "needle." + strings.Repeat(".?", (index.MaxPatternLen-len("needle."))/2)
+	resp, err := svc.GrepFile(context.Background(), GrepFileParams{Repo: "plugins", Slug: "demo", Query: atCap})
+	if err != nil {
+		t.Fatalf("%d-byte query: %v", len(atCap), err)
+	}
+	if resp.TotalMatches != 1 {
+		t.Errorf("%d-byte query: total matches = %d, want 1", len(atCap), resp.TotalMatches)
+	}
+
+	// Without a cap, matching cost grows with the pattern up to the MCP body limit.
+	for _, query := range []string{atCap + ".", strings.Repeat(".?", 400_000)} {
+		_, err := svc.GrepFile(context.Background(), GrepFileParams{Repo: "plugins", Slug: "demo", Query: query})
+		if !errors.Is(err, index.ErrPatternTooLong) {
+			t.Errorf("%d-byte query: err = %v, want index.ErrPatternTooLong", len(query), err)
+		}
+	}
+}
+
+func TestGrepFile_Deadline(t *testing.T) {
+	// Four million lines take far longer than a millisecond to match.
+	root := t.TempDir()
+	writeSource(t, filepath.Join(root, "big", "big.txt.gz"), bytes.Repeat([]byte("x\n"), maxGrepFileBytes/2))
+	svc := newTestService(t, root, nil)
+	svc.grepTimeout = time.Millisecond
+
+	start := time.Now()
+	resp, err := svc.GrepFile(context.Background(), GrepFileParams{Repo: "plugins", Slug: "big", Query: "y"})
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v after %s, want context.DeadlineExceeded (response: %+v)", err, elapsed, resp)
+	}
+}
+
+func TestGrepSingleFile_ChecksContextBetweenReads(t *testing.T) {
+	// 32,000 lines arrive in a single read of the scan buffer, and the reader
+	// only consults the context when it reads.
+	const lines = 32_000
+	path := filepath.Join(t.TempDir(), "short.txt")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("x\n"), lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := newCancelAfterContext(1 << 62)
+
+	_, _, _, err := grepSingleFile(ctx, path, regexp.MustCompile("y"), 0, maxGrepMatches, maxGrepFileBytes, make([]byte, 0, scanBufferSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checks, want := ctx.calls.Load(), int64(lines/512); checks < want {
+		t.Errorf("context consulted %d times while matching %d lines, want at least %d", checks, lines, want)
+	}
 }
 
 func TestReadFile_StopsAfterRequestedRange(t *testing.T) {

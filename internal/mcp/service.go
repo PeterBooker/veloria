@@ -76,6 +76,8 @@ const (
 	fileToolSlots = 4
 	// fileToolSlotWait bounds how long a file tool call waits for a free slot.
 	fileToolSlotWait = 5 * time.Second
+	// mcpGrepTimeout bounds how long one grep_file call may hold a file tool slot.
+	mcpGrepTimeout = 30 * time.Second
 )
 
 var (
@@ -145,6 +147,7 @@ type DirectService struct {
 	// The slots are per service; the application runs a single one.
 	searchSlots *slotLimiter
 	fileSlots   *slotLimiter
+	grepTimeout time.Duration
 }
 
 // NewDirectService creates a DirectService backed by the application's
@@ -156,6 +159,7 @@ func NewDirectService(m *manager.Manager, db *gorm.DB, s3 storage.ResultStorage)
 		s3:          s3,
 		searchSlots: newSlotLimiter(mcpSearchSlots, mcpSearchSlotWait, errSearchBusy),
 		fileSlots:   newSlotLimiter(fileToolSlots, fileToolSlotWait, errFileToolsBusy),
+		grepTimeout: mcpGrepTimeout,
 	}
 }
 
@@ -810,11 +814,18 @@ const (
 	// than the trigram search engine does.
 	maxGrepLineLen     = 250
 	grepTruncateRadius = 100
+	// grepCheckLines is how many lines grep_file matches between context
+	// checks. One scan buffer can hold far more lines than that, and the
+	// reader only sees the context when the buffer is refilled.
+	grepCheckLines = 256
 )
 
 func (s *DirectService) GrepFile(ctx context.Context, params GrepFileParams) (*GrepFileResponse, error) {
 	if !isValidRepo(params.Repo) {
 		return nil, fmt.Errorf("unknown repo: %s", params.Repo)
+	}
+	if len(params.Query) > index.MaxPatternLen {
+		return nil, index.ErrPatternTooLong
 	}
 
 	sourceDir, err := s.manager.ResolveSourceDir(params.Repo, params.Slug)
@@ -838,6 +849,9 @@ func (s *DirectService) GrepFile(ctx context.Context, params GrepFileParams) (*G
 		return nil, err
 	}
 	defer s.fileSlots.release()
+
+	ctx, cancel := context.WithTimeout(ctx, s.grepTimeout)
+	defer cancel()
 
 	resp := &GrepFileResponse{
 		Slug:  params.Slug,
@@ -942,6 +956,11 @@ func grepSingleFile(ctx context.Context, path string, re *regexp.Regexp, context
 	)
 	for scanner.Scan() {
 		lineNum++
+		if lineNum%grepCheckLines == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, limit - limited.remaining, false, err
+			}
+		}
 		line := scanner.Bytes()
 
 		if len(pending) > 0 {
