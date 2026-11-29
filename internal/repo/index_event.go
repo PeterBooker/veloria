@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,9 +43,17 @@ func NewIndexEventRecorder(db *gorm.DB, l *zap.Logger) *IndexEventRecorder {
 	return &IndexEventRecorder{db: db, l: l}
 }
 
+// maxIndexErrorMessageBytes bounds the stored error_message. Rows are kept for
+// 30 days and the error text can carry the index child's stderr; the server
+// log keeps the longer text.
+const maxIndexErrorMessageBytes = 4 << 10
+
 // Record saves an indexing event. Errors are logged, not returned, to avoid
 // blocking the indexing pipeline.
 func (r *IndexEventRecorder) Record(event IndexEvent) {
+	if len(event.ErrorMessage) > maxIndexErrorMessageBytes {
+		event.ErrorMessage = strings.ToValidUTF8(event.ErrorMessage[:maxIndexErrorMessageBytes], "")
+	}
 	if err := r.db.Create(&event).Error; err != nil {
 		r.l.Error("Failed to record index event",
 			zap.String("repo_type", event.RepoType),
