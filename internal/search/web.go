@@ -283,12 +283,20 @@ func writeResultsCSV(w io.Writer, results *manager.SearchResponse) {
 // carriage return wherever one starts the cell or follows ',', ';' or tab, as
 // OWASP recommends for CSV injection: spreadsheets in locales that use ';' as
 // the list separator, or that detect tab, split the field at those characters
-// and would otherwise read the next piece as a new formula cell.
+// and would otherwise read the next piece as a new formula cell. Double quotes
+// before the trigger are skipped because lenient parsers drop them.
 func csvCell(s string) string {
 	var b strings.Builder
 	last := 0
 	for i := 0; i < len(s); i++ {
-		if !isCSVFormulaTrigger(s[i]) || (i > 0 && !isCSVDelimiter(s[i-1])) {
+		if !isCSVFormulaTrigger(s[i]) {
+			continue
+		}
+		j := i - 1
+		for j >= 0 && s[j] == '"' {
+			j--
+		}
+		if j >= 0 && !isCSVDelimiter(s[j]) {
 			continue
 		}
 		b.WriteString(s[last:i])
