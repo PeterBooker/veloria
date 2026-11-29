@@ -627,7 +627,7 @@ const SearchCacheTTL = 60 * time.Second
 
 // searchCacheKey builds a cache key for a search query.
 func searchCacheKey(repoType string, term string, params *SearchParams) string {
-	return fmt.Sprintf("search:%s:%s:%v:%s:%s:%d",
+	return fmt.Sprintf("search:%q:%q:%t:%q:%q:%d",
 		repoType, term, params.CaseInsensitive,
 		params.FileMatch, params.ExcludeFileMatch, params.LinesOfContext)
 }

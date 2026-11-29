@@ -169,3 +169,21 @@ func TestSearch_NewResultIsPersistedAgain(t *testing.T) {
 		t.Errorf("stored %d searches rows, want 3", n)
 	}
 }
+
+func TestSearch_CacheKeyCollisionDoesNotShareSearchID(t *testing.T) {
+	f := newPersistFixture(t)
+	a := SearchParams{Query: "x", Repo: "plugins", FileMatch: "y:false:"}
+	b := SearchParams{Query: "x:true:y", Repo: "plugins", CaseSensitive: true}
+
+	idA := f.search(t, a)
+	idB := f.search(t, b)
+	if idB == idA {
+		t.Errorf("query %q got the search ID stored for query %q", b.Query, a.Query)
+	}
+	if n := f.engineCalls.Load(); n != 2 {
+		t.Errorf("engine ran %d times for two different queries, want 2", n)
+	}
+	if n := f.inserts(); n != 2 {
+		t.Errorf("stored %d searches rows for two different queries, want 2", n)
+	}
+}

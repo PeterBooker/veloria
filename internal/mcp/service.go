@@ -155,7 +155,8 @@ type DirectService struct {
 // response, so a cache hit returns that search instead of storing a copy.
 // Responses are held weakly and matched by identity: a match is the very
 // response that was stored, and the cache keeps no response longer than
-// manager.SearchCacheTTL.
+// manager.SearchCacheTTL. The query must match too, so a search is never
+// handed out for a query it was not stored for.
 type persistedSearches struct {
 	mu        sync.Mutex
 	ids       map[weak.Pointer[manager.SearchResponse]]persistedSearch
@@ -164,25 +165,45 @@ type persistedSearches struct {
 
 type persistedSearch struct {
 	id    string
+	query searchQuery
 	saved time.Time
+}
+
+// searchQuery is the part of SearchParams that decides what a stored search
+// holds; Limit and Offset only page through it.
+type searchQuery struct {
+	query, repo, fileMatch, excludeFileMatch string
+	caseSensitive                            bool
+	contextLines                             int
+}
+
+func newSearchQuery(p SearchParams) searchQuery {
+	return searchQuery{
+		query:            p.Query,
+		repo:             p.Repo,
+		fileMatch:        p.FileMatch,
+		excludeFileMatch: p.ExcludeFileMatch,
+		caseSensitive:    p.CaseSensitive,
+		contextLines:     p.ContextLines,
+	}
 }
 
 func newPersistedSearches() *persistedSearches {
 	return &persistedSearches{ids: make(map[weak.Pointer[manager.SearchResponse]]persistedSearch)}
 }
 
-func (p *persistedSearches) get(resp *manager.SearchResponse) (string, bool) {
+func (p *persistedSearches) get(resp *manager.SearchResponse, q searchQuery) (string, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	e, ok := p.ids[weak.Make(resp)]
-	if !ok || time.Since(e.saved) > manager.SearchCacheTTL {
+	if !ok || e.query != q || time.Since(e.saved) > manager.SearchCacheTTL {
 		return "", false
 	}
 	return e.id, true
 }
 
-func (p *persistedSearches) put(resp *manager.SearchResponse, id string) {
+func (p *persistedSearches) put(resp *manager.SearchResponse, q searchQuery, id string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -195,7 +216,7 @@ func (p *persistedSearches) put(resp *manager.SearchResponse, id string) {
 		}
 		p.lastSweep = now
 	}
-	p.ids[weak.Make(resp)] = persistedSearch{id: id, saved: now}
+	p.ids[weak.Make(resp)] = persistedSearch{id: id, query: q, saved: now}
 }
 
 // NewDirectService creates a DirectService backed by the application's
@@ -224,7 +245,8 @@ func (s *DirectService) Search(ctx context.Context, params SearchParams) (string
 
 	resp := convertManagerResponse(results)
 
-	if searchID, ok := s.persisted.get(results); ok {
+	query := newSearchQuery(params)
+	if searchID, ok := s.persisted.get(results, query); ok {
 		return searchID, resp, nil
 	}
 
@@ -235,7 +257,7 @@ func (s *DirectService) Search(ctx context.Context, params SearchParams) (string
 		// Return results without a search_id.
 		return "", resp, nil
 	}
-	s.persisted.put(results, searchID)
+	s.persisted.put(results, query, searchID)
 
 	return searchID, resp, nil
 }
