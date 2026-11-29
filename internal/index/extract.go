@@ -367,7 +367,7 @@ func IndexDirToFile(indexSrc string, trigramsPath string, storePath string) *cin
 				indexedPath = filepath.Join(storePath, rel)
 			}
 
-			f, openErr := os.Open(path) // #nosec G304 -- path from internal index walk
+			f, openErr := os.Open(path) // #nosec G304 G122 -- walks the indexer's own extracted tree, which extraction fills with regular files only
 			if openErr != nil {
 				return nil
 			}

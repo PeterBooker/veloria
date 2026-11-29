@@ -47,7 +47,7 @@ func ViewPage(d *web.Deps) http.HandlerFunc {
 			return
 		}
 		if idStr != id.String() {
-			http.Redirect(w, r, "/search/"+id.String(), http.StatusMovedPermanently)
+			http.Redirect(w, r, "/search/"+id.String(), http.StatusMovedPermanently) // #nosec G710 -- fixed same-site path built from a parsed UUID
 			return
 		}
 
@@ -126,7 +126,7 @@ func SearchExtensionsPartial(d *web.Deps) http.HandlerFunc {
 			if q != "" {
 				target += "?" + q
 			}
-			http.Redirect(w, r, target, http.StatusMovedPermanently)
+			http.Redirect(w, r, target, http.StatusMovedPermanently) // #nosec G710 -- fixed same-site path built from a parsed UUID; only the query is carried over
 			return
 		}
 
@@ -493,7 +493,7 @@ func MyListRedirect() http.HandlerFunc {
 		if pageStr := r.URL.Query().Get("page"); pageStr != "" {
 			target += "?page=" + pageStr
 		}
-		http.Redirect(w, r, target, http.StatusMovedPermanently)
+		http.Redirect(w, r, target, http.StatusMovedPermanently) // #nosec G710 -- fixed same-site path; page only lands in the query string
 	}
 }
 
@@ -581,7 +581,7 @@ func ExtensionResultsPage(d *web.Deps) http.HandlerFunc {
 		}
 		slug := chi.URLParam(r, "slug")
 		if idStr != id.String() {
-			http.Redirect(w, r, "/search/"+id.String()+"/extension/"+slug, http.StatusMovedPermanently)
+			http.Redirect(w, r, "/search/"+id.String()+"/extension/"+slug, http.StatusMovedPermanently) // #nosec G710 -- slug follows a fixed same-site prefix, so the target stays on this site
 			return
 		}
 		if slug == "" {
