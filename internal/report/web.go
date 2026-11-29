@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -19,6 +20,12 @@ import (
 	uipage "veloria/internal/ui/page"
 	"veloria/internal/web"
 )
+
+const maxReasonLength = 1000
+
+// maxReportBodyBytes fits a reason of maxReasonLength four-byte characters,
+// each percent-encoded to twelve bytes.
+const maxReportBodyBytes = 16 << 10
 
 // SubmitReport handles POST /search/{uuid}/report.
 // Any authenticated user can report a public search.
@@ -46,13 +53,20 @@ func SubmitReport(d *web.Deps) http.HandlerFunc {
 			http.Error(w, "failed to load search", http.StatusInternalServerError)
 			return
 		}
+		if s.Private {
+			http.Error(w, "only public searches can be reported", http.StatusForbidden)
+			return
+		}
 
-		reason := ""
-		if r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MB
-			if err := r.ParseForm(); err == nil {
-				reason = strings.TrimSpace(r.FormValue("reason"))
-			}
+		r.Body = http.MaxBytesReader(w, r.Body, maxReportBodyBytes)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "invalid report", http.StatusBadRequest)
+			return
+		}
+		reason := strings.TrimSpace(r.FormValue("reason"))
+		if utf8.RuneCountInString(reason) > maxReasonLength {
+			http.Error(w, fmt.Sprintf("reason must be at most %d characters", maxReasonLength), http.StatusBadRequest)
+			return
 		}
 
 		report := SearchReport{

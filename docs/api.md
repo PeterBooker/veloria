@@ -2,7 +2,7 @@
 
 All API endpoints are under `/api/v1/`. Requests must include `Content-Type: application/json`.
 
-Rate limiting is enabled by default: 100 requests/minute for general API routes, 10 requests/minute for search. The web search form (`POST /search`) has the same 10 requests/minute limit.
+Rate limiting is enabled by default: 100 requests/minute for general API routes, 10 requests/minute for search. The web search form (`POST /search`) and search reports (`POST /search/{uuid}/report`) have the same 10 requests/minute limit.
 
 ## Response Format
 
@@ -231,7 +231,7 @@ These serve the HTML web interface:
 | POST | `/search` | Submit search (web form, rate limited) |
 | GET | `/searches/own` | Current user's searches |
 | GET | `/my-searches` | Redirect to `/searches/own` |
-| POST | `/search/{uuid}/report` | Report a search (requires login) |
+| POST | `/search/{uuid}/report` | Report a public search (requires login, rate limited; optional `reason` up to 1,000 characters) |
 | GET | `/login` | OAuth login page |
 | GET | `/logout` | Logout |
 | GET | `/auth/{provider}` | Begin OAuth flow |
