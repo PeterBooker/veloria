@@ -6,7 +6,6 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/runtime"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/log/global"
 	"go.opentelemetry.io/otel/propagation"
 	"go.uber.org/zap"
 
@@ -82,7 +81,7 @@ func Setup(ctx context.Context, cfg *config.Config) (*Telemetry, error) {
 		return t, errors.Join(err, t.Shutdown(ctx))
 	}
 	if loggingResult.Provider != nil {
-		global.SetLoggerProvider(loggingResult.Provider)
+		otel.SetLoggerProvider(loggingResult.Provider)
 		t.shutdownFuncs = append(t.shutdownFuncs, loggingResult.Provider.Shutdown)
 	}
 	t.Logger = loggingResult.Logger

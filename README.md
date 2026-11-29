@@ -21,7 +21,7 @@ A code search engine for the WordPress ecosystem. Veloria downloads, indexes, an
 
 ### Prerequisites
 
-- Go 1.26.0
+- Go 1.27
 - Node.js 22+ and npm (for building frontend assets)
 - PostgreSQL 17+
 - Docker (optional)
@@ -121,7 +121,7 @@ See [Development Guide](docs/development.md) for complete instructions.
 
 ## Tech Stack
 
-- **Language**: Go 1.26.0
+- **Language**: Go 1.27
 - **Database**: PostgreSQL 17+ (GORM, goose migrations)
 - **Search**: Trigram indexing (forked from google/codesearch)
 - **Storage**: S3/MinIO (search results, protobuf serialization)

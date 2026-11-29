@@ -2,9 +2,14 @@ package web
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"fmt"
 	"html"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -92,5 +97,78 @@ func TestSafeDownloadLink_RenderedAnchor(t *testing.T) {
 				assert.Equal(t, tt.wantHref, html.UnescapeString(m[0][1]))
 			})
 		}
+	}
+}
+
+func writeContextFile(t *testing.T, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "file.txt")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return path
+}
+
+func TestReadContextLines_FileAtByteBudget(t *testing.T) {
+	data := bytes.Repeat([]byte(strings.Repeat("a", 1023)+"\n"), maxContextBytes/1024)
+	require.Len(t, data, maxContextBytes)
+
+	lines, err := ReadContextLines(context.Background(), writeContextFile(t, data), 8192, 2)
+	require.NoError(t, err)
+	require.Len(t, lines, 3)
+	assert.Equal(t, 8192, lines[2].Number)
+	assert.True(t, lines[2].IsMatch)
+
+	_, err = ReadContextLines(context.Background(), writeContextFile(t, append(data, 'b')), 8192, 2)
+	assert.ErrorIs(t, err, ErrContextTooLarge)
+}
+
+func TestReadContextLines_HonoursCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := ReadContextLines(ctx, writeContextFile(t, []byte("one\ntwo\n")), 1, 1)
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+// contextBoundaryFile lays out a file whose lines 8193-8201 end 543 bytes
+// before the byte budget, followed by a line that straddles the budget.
+func contextBoundaryFile(t *testing.T) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	b.Write(bytes.Repeat([]byte(strings.Repeat("a", 1023)+"\n"), 8191))
+	b.WriteString(strings.Repeat("a", 30) + "\n")
+	for i := range 9 {
+		fmt.Fprintf(&b, "ctx-%d-%s\n", 8193+i, strings.Repeat("x", 40))
+	}
+	require.Equal(t, 8388065, b.Len())
+	b.WriteString(strings.Repeat("b", 1999) + "\n")
+	b.WriteString(strings.Repeat("c", 100) + "\n")
+	require.Greater(t, b.Len(), maxContextBytes)
+	return b.Bytes()
+}
+
+func TestReadContextLines_ContextJustInsideBudget(t *testing.T) {
+	raw := contextBoundaryFile(t)
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	_, err := w.Write(raw)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	for name, data := range map[string][]byte{"plain": raw, "gzip": gz.Bytes()} {
+		t.Run(name, func(t *testing.T) {
+			path := writeContextFile(t, data)
+
+			lines, err := ReadContextLines(context.Background(), path, 8197, 4)
+			require.NoError(t, err)
+			require.Len(t, lines, 9)
+			for i, line := range lines {
+				assert.Equal(t, 8193+i, line.Number)
+				assert.Equal(t, fmt.Sprintf("ctx-%d-%s", 8193+i, strings.Repeat("x", 40)), line.Text)
+			}
+
+			// Line 8202 crosses the budget, so its text is never shown cut short.
+			lines, err = ReadContextLines(context.Background(), path, 8198, 4)
+			assert.ErrorIs(t, err, ErrContextTooLarge)
+			assert.Empty(t, lines)
+		})
 	}
 }

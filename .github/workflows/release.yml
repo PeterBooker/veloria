@@ -17,16 +17,16 @@ jobs:
     env:
       GOEXPERIMENT: jsonv2,greenteagc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
-          go-version: "1.26.0"
-          cache: true
+          go-version: "1.27.4"
+          cache: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: "npm"
@@ -37,11 +37,20 @@ jobs:
 
       - name: Set version
         id: version
-        run: echo "version=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ ! "${TAG_NAME}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag is not a semantic version"
+            exit 1
+          fi
+          echo "version=${TAG_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Build deployment binary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          LDFLAGS="-s -w -X veloria/internal/config.Version=${{ steps.version.outputs.version }}"
+          LDFLAGS="-s -w -X veloria/internal/config.Version=${VERSION}"
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o veloria ./cmd/veloria
 
       - name: Deploy to production

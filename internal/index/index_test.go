@@ -24,9 +24,9 @@ func TestSearch(t *testing.T) {
 	}
 
 	// Open the index
-	idx := Open(indexPath)
-	if idx == nil {
-		t.Fatalf("failed to open index at %s", indexPath)
+	idx, err := Open(indexPath)
+	if err != nil {
+		t.Fatalf("failed to open index at %s: %v", indexPath, err)
 	}
 
 	// Perform a search

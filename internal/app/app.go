@@ -346,26 +346,10 @@ func (a *App) tryReconnect(ctx context.Context) bool {
 func (a *App) initDB() error {
 	c := a.Config
 
-	var logLevel gormlogger.LogLevel
-	if c.DBDebug {
-		logLevel = gormlogger.Info
-	} else {
-		logLevel = gormlogger.Error
-	}
-
-	dbLogger := gormlogger.New(zap.NewStdLog(a.Logger.Named("gorm")), gormlogger.Config{
-		LogLevel:                  logLevel,
-		IgnoreRecordNotFoundError: true,
-	})
-
 	dbString := fmt.Sprintf(fmtDBString, c.DBHost, c.DBUser, c.DBPass, c.DBName, c.DBPort, c.DBSSLMode, c.DBTimeZone, c.DBConnectTimeout)
-	db, err := gorm.Open(postgres.Open(dbString), &gorm.Config{Logger: dbLogger})
+	db, err := openDB(postgres.Open(dbString), a.Logger, c.DBDebug)
 	if err != nil {
-		return fmt.Errorf("DB connection start failure: %w", err)
-	}
-
-	if err := db.Use(otelgorm.NewPlugin()); err != nil {
-		return fmt.Errorf("failed to register otelgorm plugin: %w", err)
+		return err
 	}
 
 	sqlDB, err := db.DB()
@@ -388,6 +372,34 @@ func (a *App) initDB() error {
 
 	a.Registry.SetDB(db, sqlDB)
 	return nil
+}
+
+// openDB opens GORM with SQL logging and tracing that never record bound
+// values, because statements carry OAuth tokens and user emails.
+func openDB(dialector gorm.Dialector, logger *zap.Logger, debug bool) (*gorm.DB, error) {
+	var logLevel gormlogger.LogLevel
+	if debug {
+		logLevel = gormlogger.Info
+	} else {
+		logLevel = gormlogger.Error
+	}
+
+	dbLogger := gormlogger.New(zap.NewStdLog(logger.Named("gorm")), gormlogger.Config{
+		LogLevel:                  logLevel,
+		IgnoreRecordNotFoundError: true,
+		ParameterizedQueries:      true,
+	})
+
+	db, err := gorm.Open(dialector, &gorm.Config{Logger: dbLogger})
+	if err != nil {
+		return nil, fmt.Errorf("DB connection start failure: %w", err)
+	}
+
+	if err := db.Use(otelgorm.NewPlugin(otelgorm.WithoutQueryVariables())); err != nil {
+		return nil, fmt.Errorf("failed to register otelgorm plugin: %w", err)
+	}
+
+	return db, nil
 }
 
 func (a *App) initS3() error {
