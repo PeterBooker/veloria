@@ -213,18 +213,25 @@ func (tr *ThemeStore) discoverNewThemes() ([]*Theme, error) {
 
 	tr.l.Info("Starting full theme discovery via API", zap.Int("known", len(known)))
 
+	ctx, cancel := withCatalogDeadline(tr.ctx)
+	defer cancel()
+	budget := newCatalogBudget(tr.l, string(TypeThemes))
+
 	var result []*Theme
 	var skipped, metadataUpdated int
 
 	for page := 1; ; page++ {
-		if tr.ctx.Err() != nil {
-			return nil, tr.ctx.Err()
+		if err := budget.beforePage(ctx, page); err != nil {
+			return nil, err
 		}
 
 		pageURL := fmt.Sprintf("%s?action=query_themes&browse=updated&posts_per_page=100&page=%d", baseThemesURL, page)
-		themes, info, err := fetchThemePage(tr.ctx, tr.api, pageURL)
+		themes, info, err := fetchThemePage(ctx, tr.api, pageURL)
 		if err != nil {
-			return nil, fmt.Errorf("failed to fetch theme page %d: %w", page, err)
+			return nil, budget.fetchError(ctx, page, fmt.Errorf("failed to fetch theme page %d: %w", page, err))
+		}
+		if err := budget.addRecords(page, len(themes)); err != nil {
+			return nil, err
 		}
 
 		if len(themes) == 0 {
@@ -399,15 +406,25 @@ func FetchThemeUpdates(ctx context.Context, c *config.Config, api *APIClient, l 
 // collects those updated since the given watermark (with a 2-hour overlap margin).
 func FetchThemesSince(ctx context.Context, api *APIClient, l *zap.Logger, since time.Time) ([]Theme, error) {
 	threshold := since.Add(-2 * time.Hour)
+	ctx, cancel := withCatalogDeadline(ctx)
+	defer cancel()
+	budget := newCatalogBudget(l, string(TypeThemes))
 
 	var all []Theme
 	var parseFailures int
 	for page := 1; ; page++ {
+		if err := budget.beforePage(ctx, page); err != nil {
+			return nil, err
+		}
+
 		url := fmt.Sprintf("%s?action=query_themes&browse=updated&posts_per_page=100&page=%d", baseThemesURL, page)
 
 		themes, info, err := fetchThemePage(ctx, api, url)
 		if err != nil {
-			return nil, fmt.Errorf("failed to fetch page %d: %w", page, err)
+			return nil, budget.fetchError(ctx, page, fmt.Errorf("failed to fetch page %d: %w", page, err))
+		}
+		if err := budget.addRecords(page, len(themes)); err != nil {
+			return nil, err
 		}
 
 		if len(themes) == 0 {

@@ -197,9 +197,18 @@ func (ix *Index) PrintStats() {
 	fmt.Printf("%d posting index\n", ix.numPostBlock*postBlockSize)
 }
 
-func Open(file string) *Index {
-	mm := mmap(file)
+func Open(file string) (*Index, error) {
+	mm, err := mmap(file)
+	if err != nil {
+		return nil, err
+	}
 	ix := &Index{name: file, data: mm}
+	defer func() {
+		if r := recover(); r != nil {
+			_ = ix.Close()
+			panic(r)
+		}
+	}()
 	if len(mm.d) < len(trailerMagicV1) {
 		ix.corrupt()
 	}
@@ -242,7 +251,13 @@ func Open(file string) *Index {
 		ix.numPostBlock = (n - ix.postIndex) / postBlockSize
 	}
 
-	return ix
+	return ix, nil
+}
+
+// Close unmaps the index data and closes its file. The Index and any slice
+// of its data must not be used afterwards.
+func (ix *Index) Close() error {
+	return ix.data.close()
 }
 
 // slice returns the slice of index data starting at the given byte offset.
@@ -671,12 +686,17 @@ type mmapData struct {
 }
 
 // mmap maps the given file into memory.
-func mmap(file string) mmapData {
+func mmap(file string) (mmapData, error) {
 	f, err := os.Open(file)
 	if err != nil {
-		log.Fatal(err)
+		return mmapData{}, err
 	}
-	return mmapFile(f)
+	m, err := mmapFile(f)
+	if err != nil {
+		_ = f.Close()
+		return mmapData{}, err
+	}
+	return m, nil
 }
 
 // TODO look in parent directories for index

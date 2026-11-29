@@ -3,11 +3,22 @@ package web
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
+	"veloria/internal/config"
+	"veloria/internal/service"
 	"veloria/internal/ui/partial"
 )
 
@@ -105,6 +116,90 @@ func TestFailedIndexPartial_RendersOnlyCategories(t *testing.T) {
 	for _, want := range []string{failureDownloadNotFound, failureDownloadUnavailable, failureInvalidArchive, failureIndexing} {
 		if !strings.Contains(html, ">"+want+"<") {
 			t.Errorf("failed-indexing partial does not show the category %q", want)
+		}
+	}
+}
+
+// stmtPool is a gorm.ConnPool that records each statement with its arguments
+// and then fails it.
+type stmtPool struct {
+	mu    sync.Mutex
+	stmts []recordedStmt
+}
+
+type recordedStmt struct {
+	query string
+	args  []any
+}
+
+var errNoDatabase = errors.New("no database in this test")
+
+func (p *stmtPool) record(query string, args []any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stmts = append(p.stmts, recordedStmt{query, args})
+}
+
+func (p *stmtPool) PrepareContext(_ context.Context, query string) (*sql.Stmt, error) {
+	p.record(query, nil)
+	return nil, errNoDatabase
+}
+
+func (p *stmtPool) ExecContext(_ context.Context, query string, args ...any) (sql.Result, error) {
+	p.record(query, args)
+	return nil, errNoDatabase
+}
+
+func (p *stmtPool) QueryContext(_ context.Context, query string, args ...any) (*sql.Rows, error) {
+	p.record(query, args)
+	return nil, errNoDatabase
+}
+
+func (p *stmtPool) QueryRowContext(_ context.Context, query string, args ...any) *sql.Row {
+	p.record(query, args)
+	return &sql.Row{}
+}
+
+// The public partial shows only a category, so it must not read the whole
+// stored error, which can be kilobytes of the index child's stderr.
+func TestFailedIndexPartial_ReadsOnlyErrorPrefix(t *testing.T) {
+	pool := &stmtPool{}
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := &service.Registry{}
+	reg.SetDB(db, nil)
+
+	w := httptest.NewRecorder()
+	FailedIndexPartial(NewDeps(reg, nil, &config.Config{}), "plugins").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/data-sources/plugins/failed", nil))
+
+	var found bool
+	for _, st := range pool.stmts {
+		if !strings.Contains(st.query, "index_events") {
+			continue
+		}
+		found = true
+		if regexp.MustCompile(`(?i)select\s+error_message`).MatchString(st.query) {
+			t.Errorf("failed-indexing query reads the whole error_message:\n%s", st.query)
+		}
+		if !strings.Contains(st.query, "LEFT(error_message, $1)") || len(st.args) == 0 || st.args[0] != failureMessagePrefixLen {
+			t.Errorf("failed-indexing query does not bound error_message to %d characters: %s %v", failureMessagePrefixLen, st.query, st.args)
+		}
+	}
+	if !found {
+		t.Fatalf("no index_events query was run; statements: %v", pool.stmts)
+	}
+}
+
+func TestFailureCategory_PrefixIsEnough(t *testing.T) {
+	for _, tt := range storedIndexErrors {
+		prefix := tt.stored
+		if len(prefix) > failureMessagePrefixLen {
+			prefix = prefix[:failureMessagePrefixLen]
+		}
+		if got := failureCategory(prefix); got != tt.want {
+			t.Errorf("failureCategory of the first %d bytes of %q = %q, want %q", failureMessagePrefixLen, tt.stored, got, tt.want)
 		}
 	}
 }

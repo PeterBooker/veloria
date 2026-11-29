@@ -1,12 +1,12 @@
 package repo
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -231,13 +231,20 @@ func (r *ExtensionStore[T]) LoadIndexes() error {
 		var loadedIdx *index.Index
 		var loadedPath string
 		for _, info := range indexes {
-			idx := index.Open(info.path)
-			if idx != nil {
+			idx, err := index.Open(info.path)
+			if err == nil {
 				loadedIdx = idx
 				loadedPath = info.path
 				break
 			}
-			r.l.Warn("Failed to open index, removing", zap.String("path", info.path))
+			// Only invalid or missing data is deleted. Other errors (EMFILE,
+			// ENOMEM) can hit every index at once, and deleting on them would
+			// force a full reindex.
+			if !errors.Is(err, index.ErrCorruptIndex) && !errors.Is(err, fs.ErrNotExist) {
+				r.l.Error("Failed to open index, skipping", zap.String("path", info.path), zap.Error(err))
+				break
+			}
+			r.l.Warn("Failed to open index, removing", zap.String("path", info.path), zap.Error(err))
 			if err := os.RemoveAll(info.path); err != nil {
 				r.l.Warn("Failed to remove index", zap.String("path", info.path), zap.Error(err))
 			}
@@ -261,6 +268,7 @@ func (r *ExtensionStore[T]) LoadIndexes() error {
 		// Update the extension's index
 		if err := r.UpdateIndex(loadedIdx, slug); err != nil {
 			r.l.Debug("Skipping index", zap.String("slug", slug), zap.Error(err))
+			loadedIdx.Close()
 			continue
 		}
 
@@ -685,13 +693,14 @@ func (r *ExtensionStore[T]) makeIndexTask(taskExt T, taskSlug, taskSource string
 				r.saveExtractStats(taskSlug, taskSource, taskExt.GetName(), result.Stats)
 			}
 
-			newIdx := index.Open(result.IndexPath)
-			if newIdx == nil {
-				r.l.Error("Failed to open new index", zap.String("path", result.IndexPath))
-				return fmt.Errorf("failed to open new index at %s", result.IndexPath)
+			newIdx, err := index.Open(result.IndexPath)
+			if err != nil {
+				r.l.Error("Failed to open new index", zap.String("path", result.IndexPath), zap.Error(err))
+				return fmt.Errorf("failed to open new index at %s: %w", result.IndexPath, err)
 			}
 
 			if err := r.UpdateIndex(newIdx, taskSlug); err != nil {
+				newIdx.Close()
 				r.l.Error("Failed to update index", zap.String("slug", taskSlug), zap.Error(err))
 				return fmt.Errorf("failed to update index for %s: %w", taskSlug, err)
 			}
@@ -745,19 +754,31 @@ func (r *ExtensionStore[T]) runIndexer(slug, downloadLink string) (*indexerResul
 		"--zipurl="+downloadLink,
 	)
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	return runIndexerCommand(cmd)
+}
+
+// indexerOutputLimit bounds how much of the index child's stdout and stderr
+// the server keeps. The child's stderr grows with the archive (one log line
+// per unreadable directory). Its stdout ends with INDEX_READY, so that marker
+// survives even when a long EXTRACT_STATS line is cut.
+const indexerOutputLimit = 64 << 10
+
+// runIndexerCommand runs a prepared "veloria index" command and parses its
+// stdout markers.
+func runIndexerCommand(cmd *exec.Cmd) (*indexerResult, error) {
+	stdout := newTailBuffer(indexerOutputLimit)
+	stderr := newTailBuffer(indexerOutputLimit)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	if err := cmd.Run(); err != nil {
-		return nil, indexerError(err, stderr.String())
+		return nil, indexerError(err, string(stderr.Bytes()))
 	}
 
 	// Parse INDEX_READY:<path> and EXTRACT_STATS:<json> from stdout
 	result := &indexerResult{}
-	scanner := bufio.NewScanner(&stdout)
-	for scanner.Scan() {
-		line := scanner.Text()
+	for b := range bytes.Lines(stdout.Bytes()) {
+		line := strings.TrimSuffix(string(b), "\n")
 		if after, ok := strings.CutPrefix(line, "INDEX_READY:"); ok {
 			result.IndexPath = after
 		} else if after, ok := strings.CutPrefix(line, "EXTRACT_STATS:"); ok {

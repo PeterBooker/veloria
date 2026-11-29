@@ -30,7 +30,7 @@ veloria index --repo <type> --slug <name> --zipurl <url>
 | `--slug` | Yes | Extension slug — used as the folder name under `source/` and `index/`. Plugins and themes: 1–200 bytes of Unicode letters and digits, `-`, `_` and `%` only. Cores: a release version such as `6.8.1` |
 | `--zipurl` | Yes | URL of the ZIP file to download |
 
-This command is not meant to be run manually. The server invokes it as a subprocess for process isolation. It downloads the ZIP (with retry on 429), extracts text files into `<datadir>/<repo>/source/<slug>/`, builds a trigram index at `<datadir>/<repo>/index/<slug>/trigrams`, then gzip-compresses the source files. Outputs `INDEX_READY:<path>` and `EXTRACT_STATS:<json>` on stdout for the parent process.
+This command is not meant to be run manually. The server invokes it as a subprocess for process isolation. It downloads the ZIP (with retry on 429), extracts text files into `<datadir>/<repo>/source/<slug>/`, builds a trigram index at `<datadir>/<repo>/index/<slug>/trigrams`, then gzip-compresses the source files. Outputs `EXTRACT_STATS:<json>` and then `INDEX_READY:<path>` on stdout for the parent process; `INDEX_READY` is last so it survives the parent keeping only the tail of stdout.
 
 Exit code 2 signals a permanent download failure (400/403/404/410, a body that is not a ZIP, or a body over 1 GiB), telling the server not to retry.
 
@@ -38,7 +38,7 @@ The ZIP URL comes from upstream metadata, so the download client is restricted: 
 
 Extraction is bounded per archive: 256 MiB per file, 4 GiB in total, and 250,000 entries. An archive over a limit fails and its partial output is removed.
 
-The failed-indexing list on the public data source pages shows a fixed category per failure (`Download not found`, `Download unavailable`, `Invalid archive`, `Indexing failed`). The full error text is kept in the `index_events` table and the server log.
+The failed-indexing list on the public data source pages shows a fixed category per failure (`Download not found`, `Download unavailable`, `Invalid archive`, `Indexing failed`). The error text is kept for operators: the server keeps only the last 64 KiB of the subprocess's stdout and stderr, logs the error from that, and stores its first 4 KiB in the `index_events` table.
 
 A slug that breaks the rule above (for example `.`, `..`, or anything containing a dot, slash, quote, or whitespace) is rejected before anything is downloaded or written. The same rule (`repo.ValidSlug`) is applied when upstream records are ingested: a record with an invalid slug is skipped with a warning and never saved or indexed.
 
@@ -338,6 +338,8 @@ Veloria discovers extensions through two mechanisms:
 - **Incremental API updates**: Fetches recently-updated extensions from the AspireCloud API (`FetchPluginsUpdatedWithinLastHour`, etc.)
 
 New slugs are fetched individually via `FetchPluginInfo`/`FetchThemeInfo` and saved to the database. A full SVN scan runs every 7 days.
+
+Each paginated scan of the AspireCloud catalog stops with an error after 2,000 pages, 200,000 records or two hours, whichever comes first, and logs `Stopping catalog scan`. The limits sit far above the real catalogs (about 60,000 plugins and 13,000 themes), so they only stop a misbehaving upstream. A stopped scan keeps its watermark and full-scan timestamp, so the next update cycle runs it again.
 
 ## Graceful Degradation
 

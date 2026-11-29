@@ -119,11 +119,12 @@ func (p *AtlassianProvider) FetchUser(session goth.Session) (user goth.User, err
 	}
 
 	var atlassianUser struct {
-		AccountID string `json:"account_id"`
-		Email     string `json:"email"`
-		Name      string `json:"name"`
-		Picture   string `json:"picture"`
-		Nickname  string `json:"nickname"`
+		AccountID     string `json:"account_id"`
+		Email         string `json:"email"`
+		EmailVerified bool   `json:"email_verified"`
+		Name          string `json:"name"`
+		Picture       string `json:"picture"`
+		Nickname      string `json:"nickname"`
 	}
 	if err := json.Unmarshal(body, &atlassianUser); err != nil {
 		return user, err
@@ -134,6 +135,7 @@ func (p *AtlassianProvider) FetchUser(session goth.Session) (user goth.User, err
 	user.Name = atlassianUser.Name
 	user.AvatarURL = atlassianUser.Picture
 	user.NickName = atlassianUser.Nickname
+	user.RawData = map[string]any{"email_verified": atlassianUser.EmailVerified}
 
 	return user, nil
 }

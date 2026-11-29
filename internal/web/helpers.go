@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -154,9 +156,54 @@ func SafeJoin(base string, rel string) (string, error) {
 	return full, nil
 }
 
+const (
+	// MaxContextLine is the highest line number the search context page reads
+	// up to, matching the start_line cap of the MCP read_file tool.
+	MaxContextLine = 500 * 1000
+	// maxContextBytes caps the decompressed bytes one context read scans,
+	// matching the per-file budget of the MCP grep_file tool.
+	maxContextBytes = 8 << 20
+)
+
+// ErrContextTooLarge is returned when the requested lines lie beyond the
+// bytes ReadContextLines may scan.
+var ErrContextTooLarge = errors.New("file too large to show context")
+
+// contextReader stops a scan once ctx is done or more than remaining bytes
+// have been read, so a request cannot inflate an unbounded stream.
+type contextReader struct {
+	ctx       context.Context
+	r         io.Reader
+	remaining int64
+	exceeded  bool
+}
+
+func (c *contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if c.exceeded {
+		return 0, ErrContextTooLarge
+	}
+	// Reading one byte past the budget tells a file that ends exactly at the
+	// budget apart from one that goes on.
+	if int64(len(p)) > c.remaining+1 {
+		p = p[:c.remaining+1]
+	}
+	n, err := c.r.Read(p)
+	if int64(n) > c.remaining {
+		n = int(c.remaining)
+		c.remaining = 0
+		c.exceeded = true
+		return n, ErrContextTooLarge
+	}
+	c.remaining -= int64(n)
+	return n, err
+}
+
 // ReadContextLines reads lines around a target line number from a file.
 // It transparently handles gzip-compressed source files.
-func ReadContextLines(path string, lineNumber int, radius int) (lines []SearchContextLine, err error) {
+func ReadContextLines(ctx context.Context, path string, lineNumber int, radius int) (lines []SearchContextLine, err error) {
 	file, err := os.Open(path) // #nosec G304 -- path is validated by SafePath caller
 	if err != nil {
 		return nil, err
@@ -191,21 +238,30 @@ func ReadContextLines(path string, lineNumber int, radius int) (lines []SearchCo
 	start := max(lineNumber-radius, 1)
 	end := lineNumber + radius
 
-	scanner := bufio.NewScanner(r)
+	cr := &contextReader{ctx: ctx, r: r, remaining: maxContextBytes}
+	scanner := bufio.NewScanner(cr)
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		// The bytes left when the budget runs out end mid-line; showing them
+		// would present a truncated line as the file's content.
+		if atEOF && cr.exceeded && bytes.IndexByte(data, '\n') < 0 {
+			return 0, nil, ErrContextTooLarge
+		}
+		return bufio.ScanLines(data, atEOF)
+	})
 	current := 0
 	for scanner.Scan() {
 		current++
 		if current < start {
 			continue
 		}
-		if current > end {
-			break
-		}
 		lines = append(lines, SearchContextLine{
 			Number:  current,
 			Text:    scanner.Text(),
 			IsMatch: current == lineNumber,
 		})
+		if current == end {
+			return lines, nil
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err

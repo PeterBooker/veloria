@@ -3,6 +3,8 @@ package search
 import (
 	"bytes"
 	"encoding/csv"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,6 +26,68 @@ func TestCSVCell(t *testing.T) {
 	}
 	for _, s := range []string{"", "marker", " =marker", "'=marker", "1+1", "<?php", "\nmarker"} {
 		assert.Equal(t, s, csvCell(s))
+	}
+}
+
+func TestCSVCell_NeutralizesAfterDelimiters(t *testing.T) {
+	assert.Equal(t, "// x;'=1+1", csvCell("// x;=1+1"))
+	assert.Equal(t, "inc/a;'=2+3.php", csvCell("inc/a;=2+3.php"))
+	assert.Equal(t, "'=a;'+b,'-c\t'@d", csvCell("=a;+b,-c\t@d"))
+	assert.Equal(t, "a\t'\t'=1", csvCell("a\t\t=1"))
+	assert.Equal(t, "a;'\r=1", csvCell("a;\r=1"))
+	assert.Equal(t, "// x;\"'=1+1;y", csvCell("// x;\"=1+1;y"))
+	assert.Equal(t, "\"'=1", csvCell("\"=1"))
+	assert.Equal(t, "a\t\"\"'@b", csvCell("a\t\"\"@b"))
+	for _, s := range []string{"$a = 1; // x", "foo(a, -b)", "a;b,c\td", "x;;", "x\"=1", "say(\"-\")"} {
+		assert.Equal(t, s, csvCell(s))
+	}
+}
+
+func TestWriteResultsCSV_NoFormulaCellAfterDelimiterSplit(t *testing.T) {
+	results := &manager.SearchResponse{Results: []*manager.SearchResult{{
+		Name:           "Dummy;=1+1",
+		Slug:           "dummy",
+		Version:        "1.0\t+1",
+		ActiveInstalls: 10,
+		Matches: []*index.FileMatch{{
+			Filename: "inc/a;=2+3.php",
+			Matches: []*index.Match{
+				{Line: "// x;=1+1", LineNumber: 3},
+				{Line: "$a = 1; // ;=HYPERLINK(\"http://dummy.invalid\")", LineNumber: 4},
+				{Line: "f(1,-1);\t\t@SUM(1)", LineNumber: 5},
+				{Line: "// x;\"=1+1;y", LineNumber: 6},
+				{Line: "a\t\"\"@SUM(1)\t\"-1", LineNumber: 7},
+			},
+		}},
+	}}}
+
+	var buf bytes.Buffer
+	writeResultsCSV(&buf, results)
+
+	assertNoFormulaCell := func(cell, how string) {
+		if cell = strings.TrimLeft(cell, "\""); cell != "" {
+			assert.NotContains(t, csvTriggers, cell[:1], "cell %q %s", cell, how)
+		}
+	}
+	for _, row := range strings.Split(buf.String(), "\n") {
+		for _, sep := range []string{",", ";", "\t"} {
+			for _, cell := range strings.Split(row, sep) {
+				assertNoFormulaCell(cell, "split on "+strconv.Quote(sep))
+			}
+		}
+	}
+	for _, comma := range []rune{';', '\t'} {
+		r := csv.NewReader(strings.NewReader(buf.String()))
+		r.Comma = comma
+		r.LazyQuotes = true
+		r.FieldsPerRecord = -1
+		rows, err := r.ReadAll()
+		require.NoError(t, err)
+		for _, row := range rows {
+			for _, cell := range row {
+				assertNoFormulaCell(cell, "parsed with "+strconv.QuoteRune(comma))
+			}
+		}
 	}
 }
 
